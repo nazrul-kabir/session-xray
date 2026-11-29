@@ -1,0 +1,5 @@
+.claude/roadmap/run/
+.claude/settings.local.json
+roadmap-autopilot.zip
+node_modules/
+dist/
