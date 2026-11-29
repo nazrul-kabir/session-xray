@@ -3,3 +3,4 @@
 roadmap-autopilot.zip
 node_modules/
 dist/
+*.tgz
