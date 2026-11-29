@@ -28,7 +28,7 @@ test("package.json has the required shape", () => {
   assert.equal(pkg.scripts?.test, 'node --import tsx --test "test/**/*.test.ts"');
   assert.equal(pkg.scripts?.dev, "tsx src/cli.ts");
 
-  assert.deepEqual(pkg.dependencies, { commander: "^15.0.0" });
+  assert.deepEqual(pkg.dependencies, { commander: "^14.0.3" });
   assert.equal(pkg.devDependencies?.typescript, "^7.0.2");
   assert.equal(pkg.devDependencies?.tsx, "^4.23.15");
   assert.equal(pkg.devDependencies?.["@types/node"], "^26.6.6");
