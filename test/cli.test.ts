@@ -268,3 +268,43 @@ test("--help lists show", () => {
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /^\s+show\b.*<session>/m);
 });
+
+const readmePath = join(root, "README.md");
+function readme() {
+  assert.ok(existsSync(readmePath), "README.md must exist at the repo root");
+  return readFileSync(readmePath, "utf8").replace(/\r\n/g, "\n");
+}
+
+test("README documents usage", () => {
+  const text = readme();
+  for (const needle of ["npx session-xray", "--since", "--project", "--json", "±25%", "cleanupPeriodDays", "cost-state"]) {
+    assert.ok(text.includes(needle), `README is missing ${needle}`);
+  }
+  for (const pattern of [/\bshow\b/, /hooks/i, /skills/i, /read-only/i, /\blocal/i, /network/i, /Node(\.js)?\s*(>=\s*)?20/i, /chars\s*\/\s*4/i]) {
+    assert.match(text, pattern);
+  }
+  for (const marker of [":\\", "/Users/", "/home/", "\Users\\"]) {
+    assert.ok(!text.includes(marker), `README contains the absolute path marker ${marker}`);
+  }
+});
+
+test("README sample output comes from the fixtures", (t) => {
+  const section = readme().split(/^## Sample output$/m)[1]?.split(/^## /m)[0];
+  assert.ok(section, "README needs a ## Sample output section");
+  assert.match(section.replace(/^```text\n[\s\S]*?^```$/gm, ""), /fixtures/i);
+  const blocks = [...section.matchAll(/^```text\n([\s\S]*?)^```$/gm)].map((m) => m[1]!);
+  assert.equal(blocks.length, 2, "Sample output holds exactly two text blocks");
+
+  const { run } = sandbox(t);
+  const check = (block: string, header: RegExp, ...args: string[]) => {
+    const res = run(...args);
+    assert.equal(res.status, 0, res.stderr);
+    const real = new Set(res.stdout.split(/\r?\n/).map((line) => line.trimEnd()));
+    assert.match(block, header);
+    for (const line of block.split("\n").map((l) => l.trimEnd())) {
+      if (line) assert.ok(real.has(line), `not a line of the CLI output: ${line}`);
+    }
+  };
+  check(blocks[0]!, /^session-xray: 15 sessions,/m);
+  check(blocks[1]!, /^session-08:/m, "show", "session-08");
+});
