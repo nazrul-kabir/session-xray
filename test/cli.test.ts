@@ -1,10 +1,10 @@
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sandbox } from "./sandbox.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkgPath = join(root, "package.json");
@@ -73,28 +73,6 @@ test("--help mentions session-xray", () => {
   assert.match(res.stdout, /session-xray/);
 });
 
-// Temp HOME and config dir, so the real ~/.claude is never read. projects: false leaves the config empty.
-function sandbox(t: TestContext, { projects = true } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "session-xray-cli-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const home = join(dir, "home");
-  const config = join(dir, "config");
-  mkdirSync(home);
-  mkdirSync(config);
-  for (let n = 1; projects && n <= 15; n++) {
-    const [project, mtime] = n <= 8 ? ["proj-alpha", "2026-01-01"] : ["proj-beta", "2026-06-01"];
-    const name = `session-${String(n).padStart(2, "0")}.jsonl`;
-    const target = join(config, "projects", project, name);
-    mkdirSync(join(config, "projects", project), { recursive: true });
-    copyFileSync(join(root, "test", "fixtures", "sessions", name), target);
-    utimesSync(target, new Date(mtime), new Date(mtime));
-  }
-  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config };
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { cwd: root, encoding: "utf8", env });
-  return { dir, run };
-}
-
 // Runs the CLI, expects success and the given session count in the header (0 means the empty summary).
 function summary(run: ReturnType<typeof sandbox>["run"], sessions: number, ...args: string[]) {
   const res = run(...args);
@@ -160,13 +138,14 @@ function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
   return { out: res.stdout, report: JSON.parse(res.stdout) };
 }
 
-const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"];
+const jsonKeys = ["schemaVersion", "redacted", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"];
 
 test("--json prints schemaVersion 1 first", (t) => {
   const { run } = sandbox(t);
   const { out, report } = json(run);
   assert.equal(Object.keys(report)[0], "schemaVersion");
   assert.equal(report.schemaVersion, 1);
+  assert.equal(report.redacted, false);
   assert.deepEqual(Object.keys(report), jsonKeys);
   // Two-space indent, one trailing newline, nothing else on stdout.
   assert.equal(out, `${JSON.stringify(report, null, 2)}\n`);
@@ -277,15 +256,34 @@ function readme() {
 
 test("README documents usage", () => {
   const text = readme();
-  for (const needle of ["npx session-xray", "--since", "--project", "--json", "±25%", "cleanupPeriodDays", "cost-state"]) {
+  for (const needle of ["npx session-xray", "--since", "--project", "--json", "±25%", "cleanupPeriodDays", "cost-state", "--redact", "SHA-256"]) {
     assert.ok(text.includes(needle), `README is missing ${needle}`);
   }
   for (const pattern of [/\bshow\b/, /hooks/i, /skills/i, /read-only/i, /\blocal/i, /network/i, /Node(\.js)?\s*(>=\s*)?20/i, /chars\s*\/\s*4/i]) {
     assert.match(text, pattern);
   }
-  for (const marker of [":\\", "/Users/", "/home/", "\Users\\"]) {
+  for (const marker of [":\\", "/Users/", "/home/", "\\Users\\"]) {
     assert.ok(!text.includes(marker), `README contains the absolute path marker ${marker}`);
   }
+});
+
+test("README documents redaction", () => {
+  const text = readme();
+  assert.ok(!text.includes("it does not exist yet"), "README still says --redact does not exist");
+  assert.ok(!text.includes("Do not share the output yet"), "README still has the old warning block");
+  const section = text.split(/^## Redaction$/m)[1]?.split(/^## /m)[0];
+  assert.ok(section, "README needs a ## Redaction section");
+  for (const pattern of [/SHA-256/, /\b12\b/, /command/i, /skill/i, /session id/i, /UUID/, /number/i, /timestamp/i, /model/i, /version/i, /guess/i, /skim|review|check/i]) {
+    assert.match(section, pattern);
+  }
+  assert.match(text, /^session-xray --json --redact\b/m);
+});
+
+test("--help describes --redact", () => {
+  const res = cli("--help");
+  assert.equal(res.status, 0, res.stderr);
+  // Commander wraps long descriptions.
+  assert.match(res.stdout.replace(/\s+/g, " "), /--redact hash commands, skill and session names; drop paths and prompts, for sharing/);
 });
 
 test("README sample output comes from the fixtures", (t) => {

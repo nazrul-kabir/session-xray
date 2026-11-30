@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseFile, type ParsedFile, type Rec } from "../src/parse/records.js";
 import { HOOK_EVENTS, hash, redactEvent, redactModel, redactReport, redactSession, redactTimeline, redactTrigger } from "../src/redact.js";
 import { buildReport, type Report } from "../src/report.js";
 import { timeline, type TimelineEvent } from "../src/show.js";
 import { fixtureSecrets, redactedLeaks } from "./leak.js";
+import { sandbox } from "./sandbox.js";
 
 // Independent of src, so a wrong hash() cannot agree with itself.
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -295,4 +297,233 @@ test("redactTimeline on session-08 and the canary", async () => {
   assert.ok(!hasCanary(redacted), "a canary survived redaction");
   assert.equal(secretsIn(redacted), 0);
   assert.deepEqual(redactedLeaks(redacted), []);
+});
+
+// End to end: nothing from a transcript, the file system or the command line may come out of the CLI under --redact.
+const canaryId = "0c0c0c0c-1111-2222-3333-444444444444";
+const winPath = "C:\\Users\\canary\\x";
+const nixPath = "/home/canary/x";
+
+// Raw transcript lines with a marker in every field the tool reads.
+function canaryLines(tag: string): string {
+  const base = { timestamp: "CANARY-TS 2026-01-01", version: "CANARY-VERSION", sessionId: `CANARY-${tag}`, cwd: winPath };
+  const attachment = (a: object) => ({ ...base, type: "attachment", attachment: a });
+  const hook = (command: string, hookEvent: string, hookName: string) =>
+    attachment({ type: "hook_success", command, hookEvent, hookName, content: "CANARY-CONTENT", stdout: "CANARY-STDOUT", stderr: "CANARY-STDERR" });
+  return [
+    hook(`CANARY-COMMAND ${winPath} ${nixPath}`, "CANARY-EVENT", "CANARY-NAME"),
+    { ...base, type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "CANARY-TRIGGER", preTokens: 10, postTokens: 1 } },
+    hook(`echo CANARY-START ${nixPath}`, "SessionStart", "SessionStart:CANARY"),
+    attachment({ type: "hook_additional_context", content: ["CANARY-EXTRA"], hookName: "CANARY-CONTEXT", hookEvent: "CANARY-EVENT" }),
+    { ...base, type: "system", subtype: "stop_hook_summary", hookCount: 1, hookInfos: [{ command: `CANARY-STOP ${winPath}` }], hookErrors: ["CANARY-ERROR"] },
+    { ...base, type: "user", message: { role: "user", content: `CANARY-PROMPT ${nixPath}` } },
+    { ...base, type: "user", isCompactSummary: true, message: { role: "user", content: "CANARY-SUMMARY" } },
+    attachment({ type: "skill_listing", content: "CANARY-LISTING", names: ["CANARY-LISTED"], digests: ["CANARY-DIGEST"], skillCount: 1, isInitial: true }),
+    attachment({ type: "invoked_skills", skills: [{ name: "CANARY-SKILL", path: winPath, content: "CANARY-BODY" }] }),
+    { ...base, type: "assistant", requestId: "CANARY-REQUEST", message: { id: `CANARY-MESSAGE-${tag}`, model: "CANARY-MODEL" } },
+    { ...base, type: "cost-state", totalCostUSD: 1, modelUsage: { "CANARY-MODEL": { costUSD: 0.5 }, "claude-CANARY": { costUSD: 0.5 } } },
+    { ...base, type: "CANARY-TYPE", subtype: "CANARY-SUBTYPE" },
+  ]
+    .map((line) => `${JSON.stringify(line)}\n`)
+    .join("");
+}
+
+// The 15 fixtures plus CANARY-A, CANARY-B and one UUID-named canary transcript.
+function canarySandbox(t: TestContext) {
+  const box = sandbox(t);
+  const project = join(box.dir, "config", "projects", "proj-canary");
+  mkdirSync(project, { recursive: true });
+  const add = (name: string, tag: string) => writeFileSync(join(project, `${name}.jsonl`), canaryLines(tag));
+  add("CANARY-A", "A");
+  add("CANARY-B", "B");
+  add(canaryId, "U");
+  return { ...box, add };
+}
+
+const denyRead = new URL("deny-read.mjs", import.meta.url).href;
+
+type Result = { status: number | null; stdout: string; stderr: string };
+
+// No output of a --redact run may hold these. Failures name the rule, never the text.
+function assertClean(res: Result, dir: string, label: string) {
+  const secrets = fixtureSecrets();
+  for (const [stream, text] of [["stdout", res.stdout], ["stderr", res.stderr]] as const) {
+    const where = `${label}: ${stream}`;
+    assert.ok(!/canary/i.test(text), `${where} holds a canary`);
+    for (const word of [dir, JSON.stringify(dir).slice(1, -1), "proj-", ".jsonl", "Users"]) assert.ok(!text.includes(word), `${where} holds a path part`);
+    const found = secrets.filter((s) => text.includes(s) || text.includes(JSON.stringify(s).slice(1, -1))).length;
+    assert.equal(found, 0, `${where} holds fixture text`);
+  }
+}
+
+// A successful run: clean, and JSON output passes the allowlist walker.
+function assertRedacted(res: Result, dir: string, args: string[]) {
+  const label = args.join(" ");
+  assertClean(res, dir, label);
+  assert.equal(res.status, 0, `${label}: failed`);
+  if (!args.includes("--json") || args.includes("show")) return;
+  const report = JSON.parse(res.stdout);
+  assert.equal(report.redacted, true, label);
+  assert.deepEqual(redactedLeaks(report), [], label);
+}
+
+function assertRejected(res: Result, dir: string, label: string) {
+  assertClean(res, dir, label);
+  assert.notEqual(res.status, 0, `${label}: did not fail`);
+  assert.equal(res.stdout, "", label);
+  assert.match(res.stderr, /^error: /, label);
+}
+
+test("leak test: summary and --json under --redact", (t) => {
+  const { dir, run } = canarySandbox(t);
+  for (const args of [
+    ["--redact"],
+    ["--redact", "--json"],
+    ["--json", "--redact"],
+    ["--json", "--redact", "--project", "canary"],
+    ["--project", "canary", "--redact"],
+    ["--redact", "--since", "2025-01-01"],
+    ["--since=2025-01-01", "--json", "--redact"],
+    ["--redact", "--redact"],
+  ]) {
+    const res = run(...args);
+    assertRedacted(res, dir, args);
+    // Not vacuous: the canary rows are there, hashed.
+    assert.ok(res.stdout.includes(sha("CANARY-SKILL")), `${args.join(" ")}: no hashed skill name`);
+  }
+  for (const args of [["--redact", "--project", "CANARY-NOTHING"], ["--redact", "--json", "--project", "CANARY-NOTHING"]]) {
+    assertRedacted(run(...args), dir, args);
+  }
+});
+
+test("leak test: show under --redact", (t) => {
+  const { dir, run } = canarySandbox(t);
+  const show = (args: string[], label: string) => {
+    const res = run(...args);
+    assertRedacted(res, dir, args);
+    assert.ok(res.stdout.startsWith(`${label}: `), `${args.join(" ")}: wrong header label`);
+  };
+  show(["show", "CANARY-A", "--redact"], sha("CANARY-A"));
+  show(["--redact", "show", "CANARY-A"], sha("CANARY-A"));
+  show(["show", "--redact", "CANARY-A"], sha("CANARY-A"));
+  show(["--json", "show", "CANARY-B", "--redact"], sha("CANARY-B"));
+  show(["--since", "CANARY-DATE", "--project", "CANARY", "show", "CANARY-A", "--redact"], sha("CANARY-A"));
+  show(["show", canaryId.slice(0, 8), "--redact"], canaryId);
+  for (const name of names) show(["show", name, "--redact"], sha(name));
+});
+
+test("leak test: the tool's own errors under --redact", (t) => {
+  const { dir, run } = canarySandbox(t);
+  const noMatch = "error: no session matches the given id";
+  const ambiguous = "error: ambiguous session id: 2 sessions match";
+  const badDate = "error: invalid --since date";
+  const cases: [string[], string][] = [
+    [["show", "CANARY", "--redact"], ambiguous],
+    [["--redact", "show", "CANARY"], ambiguous],
+    [["show", "nope-CANARY", "--redact"], noMatch],
+    [["--redact", "show", "nope-CANARY"], noMatch],
+    [["show", winPath, "--redact"], noMatch],
+    [["--redact", "show", "--", "--CANARY"], noMatch],
+    [["--since", "CANARY-DATE", "--redact"], badDate],
+    [["--redact", "--since", "CANARY-DATE"], badDate],
+    [["--redact", "--json", `--since=${nixPath}`], badDate],
+  ];
+  for (const [args, message] of cases) {
+    const res = run(...args);
+    assertRejected(res, dir, args.join(" "));
+    assert.equal(res.stderr.trim(), message, args.join(" "));
+  }
+});
+
+// Commander writes these itself, and by default echoes what was typed.
+test("leak test: usage errors under --redact", (t) => {
+  const { dir, run } = canarySandbox(t);
+  for (const args of [
+    ["--redact", "--CANARY"],
+    ["--CANARY", "--redact"],
+    ["--redact", `--CANARY=${nixPath}`],
+    ["-CANARY", "--redact"],
+    ["--redact=CANARY"],
+    ["--redact", "--json=CANARY"],
+    ["--json=CANARY", "--redact"],
+    ["show", "--CANARY", "--redact"],
+    ["show", "--CANARY", "CANARY-A", "--redact"],
+    ["--redact", "show", "CANARY-A", "--CANARY"],
+    ["--CANARY", "show", "CANARY-A", "--redact"],
+    ["--redact", "CANARY"],
+    ["CANARY", "--redact"],
+    ["--redact", "shwo", "CANARY-A"],
+    ["--redact", "--", "--CANARY"],
+    ["show", "CANARY-A", winPath, "--redact"],
+    ["--redact", "show", "CANARY-A", "CANARY-B"],
+    ["--redact", "show"],
+    ["show", "--redact"],
+    ["--redact", "--since"],
+    ["--redact", "--project"],
+  ]) {
+    assertRejected(run(...args), dir, args.join(" "));
+  }
+  // help is not necessarily an error, but it must not echo either.
+  for (const args of [["help", "CANARY", "--redact"], ["--redact", "help", "CANARY"], ["--redact", "--help", "CANARY"]]) {
+    assertClean(run(...args), dir, args.join(" "));
+  }
+});
+
+// deny-read.mjs makes the open fail on every platform; chmod 000 does nothing on Windows.
+test("leak test: unreadable transcript under --redact", (t) => {
+  const { dir, spawn, add } = canarySandbox(t);
+  add("CANARY-DENIED", "D");
+  const run = (...args: string[]) => spawn(args, { DENY_READ: "CANARY-DENIED.jsonl" }, [denyRead]);
+  const warning = new RegExp(`^warning: skipped session ${sha("CANARY-DENIED")}: cannot read it \\(EACCES\\)\\r?$`, "m");
+  for (const args of [["--redact"], ["--redact", "--json"]]) {
+    const res = run(...args);
+    assertRedacted(res, dir, args);
+    assert.match(res.stderr, warning, args.join(" "));
+  }
+  for (const args of [["show", "CANARY-DENIED", "--redact"], ["--redact", "show", "CANARY-DENIED"]]) {
+    const res = run(...args);
+    assertRejected(res, dir, args.join(" "));
+    assert.equal(res.stderr.trim(), "error: cannot read session (EACCES)", args.join(" "));
+  }
+});
+
+// The control for the leak tests: the same sandbox does show the canaries without the flag.
+test("canaries appear without --redact", (t) => {
+  const { run, spawn, add } = canarySandbox(t);
+  const reaches = (args: string[], ...needles: string[]) => {
+    const res = run(...args);
+    for (const needle of needles) assert.ok((res.stdout + res.stderr).includes(needle), `${args.join(" ")}: ${needle} is not wired`);
+  };
+  reaches([], "CANARY-COMMAND", "CANARY-SKILL", "CANARY-EVENT");
+  reaches(["--json"], "CANARY-COMMAND", "CANARY-SKILL", "CANARY-STOP", "CANARY-MODEL", "CANARY-CONTEXT", "CANARY-TRIGGER", "CANARY-A");
+  reaches(["show", "CANARY-A"], "CANARY-A:", "CANARY-COMMAND", "CANARY-NAME", "CANARY-TRIGGER");
+  // Messages without the flag stay as they were.
+  reaches(["show", "CANARY"], "error: ambiguous session id CANARY: 2 sessions match");
+  reaches(["show", "nope-CANARY"], "error: no session matches nope-CANARY");
+  reaches(["--since", "CANARY-DATE"], "error: invalid --since date: CANARY-DATE");
+  reaches(["--CANARY"], "unknown option '--CANARY'");
+  reaches(["show", "CANARY-A", "--CANARY"], "unknown option '--CANARY'");
+
+  add("CANARY-DENIED", "D");
+  const denied = spawn([], { DENY_READ: "CANARY-DENIED.jsonl" }, [denyRead]);
+  assert.match(denied.stderr, /^warning: skipped session CANARY-DENIED: cannot read it \(EACCES\)\r?$/m);
+});
+
+test("--redact --json keeps the numbers", (t) => {
+  const { run } = canarySandbox(t);
+  const json = (...args: string[]) => {
+    const res = run("--json", ...args);
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+  const plain = json();
+  const redacted = json("--redact");
+  assert.deepEqual(Object.keys(redacted), Object.keys(plain));
+  assert.deepEqual(Object.keys(redacted).slice(0, 2), ["schemaVersion", "redacted"]);
+  assert.equal(plain.redacted, false);
+  assert.equal(redacted.redacted, true);
+  assert.deepEqual(redacted.totals, plain.totals);
+  assert.equal(redacted.sessions, plain.sessions);
+  assert.equal(redacted.cost.totalUSD, plain.cost.totalUSD);
+  assert.deepEqual(redacted.skills.listings, plain.skills.listings);
 });
