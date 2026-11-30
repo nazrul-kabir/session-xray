@@ -167,6 +167,10 @@ function decodeAttachment(a: Obj, base: Base): Rec | null {
   }
 }
 
+export function dedupeAssistant(records: Rec[]): { records: Rec[]; duplicates: number } {
+  throw new Error("not implemented");
+}
+
 function unknownKey(raw: Obj): string {
   const type = str(raw.type) ?? "?";
   const sub = str(type === "attachment" ? obj(raw.attachment).type : raw.subtype);

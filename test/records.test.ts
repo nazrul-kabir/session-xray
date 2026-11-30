@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { decode, parseFile } from "../src/parse/records.js";
+import { decode, dedupeAssistant, parseFile, type Rec } from "../src/parse/records.js";
 
 const dir = mkdtempSync(join(tmpdir(), "session-xray-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -274,4 +274,49 @@ test("parseFile counts unknown types by version", async () => {
     assistant: { "2.1.300": 1 },
     "?": { "2.1.300": 1 },
   });
+});
+
+const assistant = (id: string, requestId: string): Rec => ({ kind: "assistant", messageId: id, requestId });
+const hook: Rec = { kind: "hook_success", command: "echo hi", content: "", stderr: "" };
+
+test("dedupeAssistant keeps the first per message.id", () => {
+  const a1 = assistant("msg_a", "req_1");
+  const b1 = assistant("msg_b", "req_3");
+  const input = [a1, hook, assistant("msg_a", "req_2"), b1, assistant("msg_a", "req_4")];
+  assert.deepEqual(dedupeAssistant(input), { records: [a1, hook, b1], duplicates: 2 });
+});
+
+test("dedupeAssistant passes non-assistant records through", () => {
+  // Identical non-assistant records are not duplicates.
+  const input: Rec[] = [hook, hook, { kind: "compact_summary", text: "fake" }, { kind: "compact_summary", text: "fake" }];
+  assert.deepEqual(dedupeAssistant(input), { records: input, duplicates: 0 });
+});
+
+const writeAssistants = (name: string, ids: string[]) => {
+  const file = join(dir, name);
+  const lines = ids.map((id, i) => JSON.stringify({ type: "assistant", requestId: `req_${i}`, message: { id } }));
+  writeFileSync(file, lines.join("\n") + "\n", "utf8");
+  return file;
+};
+
+test("parseFile dedupes", async () => {
+  const parsed = await parseFile(writeAssistants("dupes.jsonl", ["msg_a", "msg_a", "msg_b", "msg_a"]));
+  assert.deepEqual(
+    parsed.records.map((r) => r.kind === "assistant" && [r.messageId, r.requestId]),
+    [
+      ["msg_a", "req_0"],
+      ["msg_b", "req_2"],
+    ],
+  );
+  assert.equal(parsed.duplicates, 2);
+  assert.equal(parsed.lines, 4);
+  assert.deepEqual(parsed.unknown, {});
+});
+
+test("parseFile dedupes within one file only", async () => {
+  for (const name of ["first.jsonl", "second.jsonl"]) {
+    const parsed = await parseFile(writeAssistants(name, ["msg_shared"]));
+    assert.equal(parsed.records.length, 1);
+    assert.equal(parsed.duplicates, 0);
+  }
 });
