@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { ParsedFile } from "./parse/records.js";
+import type { ParsedFile, Rec } from "./parse/records.js";
 
 export interface HookRow {
   source: "hook_success" | "additional_context";
@@ -14,15 +14,19 @@ export interface HookRow {
 // Code-unit order, not localeCompare: output must not depend on the machine's locale.
 export const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+// Source, key and size of one hook record; shared with the session timeline.
+export function hookEntry(r: Extract<Rec, { kind: "hook_success" | "hook_additional_context" }>) {
+  return r.kind === "hook_success"
+    ? { source: "hook_success" as const, key: r.command, chars: r.content.length }
+    : { source: "additional_context" as const, key: r.hookName ?? r.hookEvent ?? "unknown", chars: r.content.join("").length };
+}
+
 export function aggregateHooks(files: ParsedFile[]): HookRow[] {
   const rows = new Map<string, { source: HookRow["source"]; key: string; events: Set<string>; runs: number; chars: number; files: Set<string> }>();
   for (const { file, records } of files) {
     for (const r of records) {
       if (r.kind !== "hook_success" && r.kind !== "hook_additional_context") continue;
-      const [source, key, chars] =
-        r.kind === "hook_success"
-          ? (["hook_success", r.command, r.content.length] as const)
-          : (["additional_context", r.hookName ?? r.hookEvent ?? "unknown", r.content.join("").length] as const);
+      const { source, key, chars } = hookEntry(r);
       const id = JSON.stringify([source, key]);
       const row = rows.get(id) ?? { source, key, events: new Set<string>(), runs: 0, chars: 0, files: new Set<string>() };
       rows.set(id, row);
