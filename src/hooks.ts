@@ -53,5 +53,28 @@ export interface StopHooks {
 }
 
 export function stopHooks(files: ParsedFile[]): StopHooks {
-  throw new Error("not implemented");
+  let summaries = 0;
+  let runs = 0;
+  let errors = 0;
+  let blocked = 0;
+  const commands = new Map<string, number>();
+  for (const { records } of files) {
+    for (const r of records) {
+      if (r.kind !== "stop_hook_summary") continue;
+      summaries++;
+      runs += r.hookCount;
+      errors += r.hookErrors.length;
+      if (r.preventedContinuation) blocked++;
+      for (const c of r.commands) commands.set(c, (commands.get(c) ?? 0) + 1);
+    }
+  }
+  return {
+    summaries,
+    runs,
+    errors,
+    blocked,
+    commands: [...commands]
+      .map(([command, runs]) => ({ command, runs }))
+      .sort((a, b) => b.runs - a.runs || compare(a.command, b.command)),
+  };
 }
