@@ -252,6 +252,21 @@ test("referencedSize resolves a session dir that is itself reached through a lin
   assert.equal(referencedSize(alias, inside), 123);
 });
 
+// macOS /var and a Windows 8.3 TEMP: the temp root is itself not a real path.
+test("referencedSize accepts the link target spelling of a session dir under a non-canonical root", (t) => {
+  const { base, proj } = sessionLayout(t);
+  const via = join(base, "via");
+  if (!link(t, proj, via, "junction")) return;
+  const session = join(via, "s1");
+  const alias = join(base, "alias");
+  if (!link(t, session, alias, "junction")) return;
+  const { stats, resolved } = spyFs(t);
+  for (const ref of [join(via, "outside.txt"), join(via, "s1-evil", "out.txt")]) assert.equal(referencedSize(alias, ref), undefined, ref);
+  assert.deepEqual(stats, [], "stat outside the session dir");
+  assert.deepEqual(outsideOf(alias, resolved), [], "realpath outside the session dir");
+  assert.equal(referencedSize(alias, join(session, "tool-results", "out.txt")), 123);
+});
+
 test("referencedSize gives undefined for anything it cannot size", (t) => {
   const { proj, session, outside } = sessionLayout(t);
   for (const ref of ["tool-results/gone.txt", "tool-results", "bad\0name"]) {
