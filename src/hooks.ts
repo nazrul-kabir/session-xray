@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import type { ParsedFile } from "./parse/records.js";
 
 export interface HookRow {
@@ -89,6 +90,27 @@ export interface Refire {
   events: { cause: RefireCause; boundary: { index: number; trigger?: string } | null }[];
 }
 
+const CAUSES: readonly string[] = ["startup", "resume", "compact", "clear"] satisfies RefireCause[];
+
 export function refires(files: ParsedFile[]): Refire[] {
-  throw new Error("not implemented");
+  const result: Refire[] = [];
+  for (const { file, records } of files) {
+    const causes: Refire["causes"] = { startup: 0, resume: 0, compact: 0, clear: 0, unknown: 0 };
+    const events: Refire["events"] = [];
+    let compactions = 0;
+    let boundary: Refire["events"][number]["boundary"] = null;
+    for (const r of records) {
+      if (r.kind === "compact_boundary") {
+        boundary = { index: ++compactions, trigger: r.trigger };
+      } else if (r.kind === "hook_success" && r.hookEvent === "SessionStart") {
+        const suffix = r.hookName?.replace(/^SessionStart:/, "");
+        // A bare "startup" without the prefix is not a suffix, so it stays unknown.
+        const cause = suffix !== undefined && suffix !== r.hookName && CAUSES.includes(suffix) ? (suffix as RefireCause) : "unknown";
+        causes[cause]++;
+        events.push({ cause, boundary });
+      }
+    }
+    if (events.length > 0) result.push({ session: basename(file, ".jsonl"), runs: events.length, compactions, causes, events });
+  }
+  return result.sort((a, b) => b.runs - a.runs || compare(a.session, b.session));
 }
