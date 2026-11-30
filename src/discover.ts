@@ -66,7 +66,9 @@ function isUnder(dir: string, path: string): boolean {
 // The target can differ from both (macOS /var, a Windows 8.3 TEMP).
 function spellings(dir: string, real: string): string[] {
   try {
-    return [dir, real, resolve(dirname(dir), readlinkSync(dir))];
+    const to = readlinkSync(dir);
+    // A relative target resolved by text can name a dir the link does not lead to.
+    return isAbsolute(to) ? [dir, real, resolve(to)] : [dir, real];
   } catch {
     return [dir, real]; // not a link
   }

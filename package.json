@@ -1,12 +1,13 @@
 {
   "name": "session-xray",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "X-ray your Claude Code session transcripts. Read-only.",
   "scripts": {
     "build": "tsc -p .",
     "typecheck": "tsc -p . --noEmit",
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
-    "dev": "tsx src/cli.ts"
+    "dev": "tsx src/cli.ts",
+    "prepublishOnly": "npm run build && npm test"
   },
   "license": "MIT",
   "dependencies": {
@@ -28,5 +29,9 @@
   ],
   "engines": {
     "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nazrul-kabir/session-xray.git"
   }
 }

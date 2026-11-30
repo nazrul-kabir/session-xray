@@ -267,6 +267,16 @@ test("referencedSize accepts the link target spelling of a session dir under a n
   assert.equal(referencedSize(alias, join(session, "tool-results", "out.txt")), 123);
 });
 
+// Resolved by text, a relative target can name a dir the link does not lead to. Mocked: relative links need privileges on Windows.
+test("referencedSize ignores a relative link target of the session dir", (t) => {
+  const { proj, session } = sessionLayout(t);
+  const other = put(join(proj, "other", "out.txt"), "z");
+  t.mock.method(fs, "readlinkSync", () => "other");
+  const { resolved } = spyFs(t);
+  assert.equal(referencedSize(session, other), undefined);
+  assert.deepEqual(outsideOf(session, resolved), [], "realpath outside the session dir");
+});
+
 test("referencedSize gives undefined for anything it cannot size", (t) => {
   const { proj, session, outside } = sessionLayout(t);
   for (const ref of ["tool-results/gone.txt", "tool-results", "bad\0name"]) {
