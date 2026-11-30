@@ -6,6 +6,7 @@ import { parseTranscripts } from "./parse/records.js";
 import { redactReport, redactSession, redactTimeline } from "./redact.js";
 import { buildReport, clean, formatSummary } from "./report.js";
 import { formatTimeline, timeline } from "./show.js";
+import { formatVersionWarning, versions, type Versions } from "./version.js";
 
 const version = (() => {
   try {
@@ -27,6 +28,12 @@ function fail(message: string): never {
 // A session id as printed.
 const name = (id: string) => (redact ? redactSession(id) : clean(id));
 
+// Takes the unredacted versions: it hashes for itself.
+function warnVersions(v: Versions, sessions: number): void {
+  const warning = formatVersionWarning(v, redact, sessions);
+  if (warning) console.error(warning);
+}
+
 const program = new Command()
   .name("session-xray")
   .description("X-ray your Claude Code session transcripts. Read-only.")
@@ -45,6 +52,7 @@ const program = new Command()
     const parsed = await parseTranscripts(list, (t, code) => console.error(`warning: skipped session ${name(t.sessionId)}: cannot read it (${code})`));
     const full = buildReport(parsed);
     const report = redact ? redactReport(full) : full;
+    warnVersions(full.versions, full.sessions);
     console.log(json ? JSON.stringify({ schemaVersion: 1, redacted: redact, ...report }, null, 2) : formatSummary(report));
   });
 
@@ -62,6 +70,7 @@ program
     const [parsed] = await parseTranscripts([match], (t, code) =>
       fail(redact ? `error: cannot read session (${code})` : `error: cannot read session ${clean(t.sessionId)} (${code})`),
     );
+    warnVersions(versions([parsed!]), 1);
     const events = timeline(parsed!);
     console.log(formatTimeline(name(match.sessionId), redact ? redactTimeline(events) : events));
   });

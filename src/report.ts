@@ -3,6 +3,7 @@ import { sessionCost } from "./cost.js";
 import { aggregateHooks, compare, refires, stopHooks, type HookRow, type Refire, type StopHooks } from "./hooks.js";
 import type { ParsedFile } from "./parse/records.js";
 import { skills, type Skills } from "./skills.js";
+import { versions, type Versions } from "./version.js";
 
 export interface Report {
   sessions: number;
@@ -18,6 +19,7 @@ export interface Report {
     sessions: { session: string; totalCostUSD: number; modelCosts: Record<string, number> }[];
   };
   skills: Skills;
+  versions: Versions;
 }
 
 export function buildReport(files: ParsedFile[]): Report {
@@ -50,6 +52,7 @@ export function buildReport(files: ParsedFile[]): Report {
     refires: refires(files),
     cost: { totalUSD: sessions.reduce((sum, s) => sum + s.totalCostUSD, 0), sessionsWithCost: sessions.length, sessions },
     skills: skills(files),
+    versions: versions(files),
   };
 }
 

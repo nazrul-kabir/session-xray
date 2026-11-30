@@ -20,12 +20,13 @@ export const redactSession = keep((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-
 export const redactEvent = keep((name) => HOOK_EVENTS.has(name.replace(/:(startup|resume|compact|clear)$/, "")));
 export const redactModel = keep((model) => /^(claude-[a-z0-9.-]+|<synthetic>)$/.test(model));
 export const redactTrigger = keep((trigger) => trigger === "auto" || trigger === "manual");
+export const redactVersion = keep((version) => /^\d+\.\d+\.\d+$/.test(version));
 
 // An absent value stays absent.
 const optional = (redact: (text: string) => string, text?: string) => (text === undefined ? undefined : redact(text));
 
 export function redactReport(report: Report): Report {
-  const { hooks, stopHooks, refires, cost, skills } = report;
+  const { hooks, stopHooks, refires, cost, skills, versions } = report;
   return {
     ...report,
     hooks: hooks.map((row) => ({
@@ -51,6 +52,7 @@ export function redactReport(report: Report): Report {
       })),
     },
     skills: { ...skills, invoked: skills.invoked.map((row) => ({ ...row, name: hash(row.name) })) },
+    versions: { ...versions, seen: Object.fromEntries(Object.entries(versions.seen).map(([v, n]) => [redactVersion(v), n])) },
   };
 }
 
