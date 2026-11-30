@@ -8,7 +8,7 @@ X-ray your Claude Code session transcripts: how much context your hooks and skil
 
 It is read-only and runs locally: it reads the transcripts under `~/.claude/projects` (and `$CLAUDE_CONFIG_DIR/projects` if set), writes no files and makes no network calls.
 
-> **Do not share the output yet.** Default output shows your hook command strings, and so do `show` and `--json`. Commands can contain local paths, names or secrets. Do not share any output until a `--redact` option exists; it does not exist yet.
+Default output shows your hook command strings, and so do `show` and `--json`. Commands can contain local paths, names or secrets. Use [`--redact`](#redaction) before sharing any output.
 
 ## Usage
 
@@ -36,9 +36,20 @@ session-xray --since 2026-11-01     # only transcripts modified on or after this
 session-xray --project my-app       # only projects whose directory name contains this text
 session-xray --json                 # the report as JSON (schemaVersion 1)
 session-xray show <session>         # one session's timeline (session id or unique prefix)
+session-xray --json --redact        # the report with names hashed, for sharing
 ```
 
-`--since`, `--project` and `--json` apply to the summary, not to `show`.
+`--since`, `--project` and `--json` apply to the summary, not to `show`. `--redact` applies to both.
+
+## Redaction
+
+`--redact` works with the summary, `--json` and `show`.
+
+- Hashed, as the first 12 hex characters of SHA-256: commands and skill names, session ids that are not a UUID, and unknown hook event, model and compaction trigger names.
+- Kept: numbers, timestamps, Claude Code hook event names, model ids (names starting with `claude-`) and versions.
+- Errors and warnings do not repeat what you typed or what a transcript holds. `--help` and `--version` are not affected.
+
+The hashes are not salted: a short or common command can be recovered by hashing guesses. Skim the output before you share it.
 
 ## Notes
 

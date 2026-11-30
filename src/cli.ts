@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { readFileSync } from "node:fs";
 import { findTranscripts } from "./discover.js";
 import { parseTranscripts } from "./parse/records.js";
+import { redactReport, redactSession, redactTimeline } from "./redact.js";
 import { buildReport, clean, formatSummary } from "./report.js";
 import { formatTimeline, timeline } from "./show.js";
 
@@ -14,21 +15,37 @@ const version = (() => {
   }
 })();
 
+// Read from argv, not the parsed options: commander's usage errors fire before parsing ends. Errs towards redacting.
+const redact = process.argv.slice(2).some((arg) => arg === "--redact" || arg.startsWith("--redact="));
+
+// The tool's own errors. Not program.error: under --redact its text is replaced below.
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+// A session id as printed.
+const name = (id: string) => (redact ? redactSession(id) : clean(id));
+
 const program = new Command()
   .name("session-xray")
   .description("X-ray your Claude Code session transcripts. Read-only.")
   .version(version)
+  // Commander's usage errors echo what was typed. Set before .command(), so that show inherits it.
+  .configureOutput({ outputError: (message, write) => write(redact ? "error: invalid command line\n" : message) })
+  .option("--redact", "hash commands, skill and session names; drop paths and prompts, for sharing")
   .option("--since <date>", "only transcripts modified on or after this date")
   .option("--project <text>", "only projects whose directory name contains this text")
   .option("--json", "print the report as JSON (schemaVersion 1)")
   .action(async ({ since, project, json }: { since?: string; project?: string; json?: boolean }) => {
     const from = since === undefined ? -Infinity : Date.parse(since);
-    if (Number.isNaN(from)) program.error(`error: invalid --since date: ${since}`);
+    if (Number.isNaN(from)) fail(redact ? "error: invalid --since date" : `error: invalid --since date: ${since}`);
     const needle = project?.toLowerCase() ?? "";
     const list = findTranscripts().filter((t) => t.mtimeMs >= from && t.project.toLowerCase().includes(needle));
-    const parsed = await parseTranscripts(list, (t, code) => console.error(`warning: skipped session ${clean(t.sessionId)}: cannot read it (${code})`));
-    const report = buildReport(parsed);
-    console.log(json ? JSON.stringify({ schemaVersion: 1, ...report }, null, 2) : formatSummary(report));
+    const parsed = await parseTranscripts(list, (t, code) => console.error(`warning: skipped session ${name(t.sessionId)}: cannot read it (${code})`));
+    const full = buildReport(parsed);
+    const report = redact ? redactReport(full) : full;
+    console.log(json ? JSON.stringify({ schemaVersion: 1, redacted: redact, ...report }, null, 2) : formatSummary(report));
   });
 
 program
@@ -39,11 +56,20 @@ program
     const exact = all.find((t) => t.sessionId === id);
     const matches = exact ? [exact] : all.filter((t) => t.sessionId.startsWith(id));
     // Neither message may carry a file path or project name.
-    if (matches.length > 1) program.error(`error: ambiguous session id ${id}: ${matches.length} sessions match`);
+    if (matches.length > 1) fail(redact ? `error: ambiguous session id: ${matches.length} sessions match` : `error: ambiguous session id ${id}: ${matches.length} sessions match`);
     const [match] = matches;
-    if (!match) program.error(`error: no session matches ${id}`);
-    const [parsed] = await parseTranscripts([match], (t, code) => program.error(`error: cannot read session ${clean(t.sessionId)} (${code})`));
-    console.log(formatTimeline(match.sessionId, timeline(parsed!)));
+    if (!match) fail(redact ? "error: no session matches the given id" : `error: no session matches ${id}`);
+    const [parsed] = await parseTranscripts([match], (t, code) =>
+      fail(redact ? `error: cannot read session (${code})` : `error: cannot read session ${clean(t.sessionId)} (${code})`),
+    );
+    const events = timeline(parsed!);
+    console.log(formatTimeline(name(match.sessionId), redact ? redactTimeline(events) : events));
   });
 
-await program.parseAsync();
+try {
+  await program.parseAsync();
+} catch (error) {
+  // A crash report would carry paths or transcript text.
+  if (!redact) throw error;
+  fail("error: unexpected failure");
+}
