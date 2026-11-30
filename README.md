@@ -54,6 +54,7 @@ The hashes are not salted: a short or common command can be recovered by hashing
 ## Notes
 
 - Token counts are estimates: chars / 4, `±25%`.
+- Subagent transcripts are included as part of their session: in the summary (hooks and skills, not cost or re-fires), and in `show`, which prints each subagent's timeline after the session's own.
 - Tested with transcripts written by Claude Code 2.1.286 to 2.1.332. If a session was written by a version outside that range, the summary and `show` print a warning to stderr; stdout is not changed by it.
 - Claude Code deletes transcripts older than `cleanupPeriodDays` (default 30), so the report only covers what is still on disk.
 

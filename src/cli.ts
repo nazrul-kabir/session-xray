@@ -71,13 +71,18 @@ program
     if (matches.length > 1) fail(redact ? `error: ambiguous session id: ${matches.length} sessions match` : `error: ambiguous session id ${id}: ${matches.length} sessions match`);
     const [match] = matches;
     if (!match) fail(redact ? "error: no session matches the given id" : `error: no session matches ${id}`);
-    const [parsed] = await parseTranscripts([match], (t, code, subagent) => {
+    // The session first, then its subagents.
+    const parsed = await parseTranscripts([match],(t, code, subagent) => {
       if (subagent) return warnSkipped(t, code, subagent);
       fail(redact ? `error: cannot read session (${code})` : `error: cannot read session ${clean(t.sessionId)} (${code})`);
     });
-    warnVersions(versions([parsed!]), 1);
-    const events = timeline(parsed!);
-    console.log(formatTimeline(name(match.sessionId), redact ? redactTimeline(events) : events));
+    warnVersions(versions(parsed), 1);
+    const label = name(match.sessionId);
+    parsed.forEach((file, i) => {
+      const events = timeline(file);
+      if (i) console.log();
+      console.log(formatTimeline(i ? `${label} subagent ${i}` : label, redact ? redactTimeline(events) : events));
+    });
   });
 
 try {
