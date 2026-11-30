@@ -17,7 +17,9 @@ test("package.json has the required shape", () => {
   const pkg = readJson(pkgPath);
 
   assert.equal(pkg.name, "session-xray");
-  assert.equal(pkg.version, "0.0.0");
+  assert.equal(pkg.version, "1.0.0");
+  assert.equal(pkg.scripts?.prepublishOnly, "npm run build && npm test");
+  assert.deepEqual(pkg.repository, { type: "git", url: "git+https://github.com/nazrul-kabir/session-xray.git" });
   assert.equal(pkg.type, "module");
   assert.deepEqual(pkg.bin, { "session-xray": "dist/cli.js" });
   assert.deepEqual(pkg.files, ["dist", "README.md", "LICENSE"]);

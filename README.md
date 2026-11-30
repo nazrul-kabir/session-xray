@@ -14,13 +14,11 @@ Default output shows your hook command strings, and so do `show` and `--json`. C
 
 Requires Node.js 20 or newer.
 
-The package is not published to npm yet. Once it is, the command will be:
-
 ```sh
 npx session-xray
 ```
 
-Until then, run it from a clone of this repository:
+Or run it from a clone of this repository:
 
 ```sh
 npm install
