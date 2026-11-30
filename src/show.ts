@@ -27,3 +27,7 @@ export function timeline({ records }: ParsedFile): TimelineEvent[] {
     }
   });
 }
+
+export function formatTimeline(session: string, events: TimelineEvent[]): string {
+  throw new Error("not implemented");
+}
