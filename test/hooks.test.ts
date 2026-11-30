@@ -41,8 +41,8 @@ test("aggregateHooks sums runs and chars per command", () => {
     parsed([success("echo a", "123")], "s2"),
   ]);
   assert.deepEqual(rows, [
-    { source: "hook_success", key: "echo a", events: [], runs: 3, chars: 10, estTokens: 3, sessions: 2 },
-    { source: "hook_success", key: "echo b", events: [], runs: 1, chars: 6, estTokens: 2, sessions: 1 },
+    { source: "hook_success", key: "echo a", events: [], runs: 3, chars: 10, estTokens: 3, sessions: 2, capped: 0, cappedBytes: 0 },
+    { source: "hook_success", key: "echo b", events: [], runs: 1, chars: 6, estTokens: 2, sessions: 1, capped: 0, cappedBytes: 0 },
   ]);
 });
 
@@ -68,10 +68,10 @@ test("aggregateHooks keeps additional context as its own row", () => {
     ]),
   ]);
   assert.deepEqual(rows, [
-    { source: "hook_success", key: "SessionStart", events: [], runs: 1, chars: 7, estTokens: 2, sessions: 1 },
-    { source: "additional_context", key: "SessionStart", events: [], runs: 1, chars: 5, estTokens: 1, sessions: 1 },
-    { source: "additional_context", key: "UserPromptSubmit", events: ["UserPromptSubmit"], runs: 1, chars: 4, estTokens: 1, sessions: 1 },
-    { source: "additional_context", key: "unknown", events: [], runs: 1, chars: 2, estTokens: 1, sessions: 1 },
+    { source: "hook_success", key: "SessionStart", events: [], runs: 1, chars: 7, estTokens: 2, sessions: 1, capped: 0, cappedBytes: 0 },
+    { source: "additional_context", key: "SessionStart", events: [], runs: 1, chars: 5, estTokens: 1, sessions: 1, capped: 0, cappedBytes: 0 },
+    { source: "additional_context", key: "UserPromptSubmit", events: ["UserPromptSubmit"], runs: 1, chars: 4, estTokens: 1, sessions: 1, capped: 0, cappedBytes: 0 },
+    { source: "additional_context", key: "unknown", events: [], runs: 1, chars: 2, estTokens: 1, sessions: 1, capped: 0, cappedBytes: 0 },
   ]);
 });
 
@@ -108,7 +108,7 @@ test("aggregateHooks ignores stderr and other kinds", () => {
     ]),
   ]);
   assert.deepEqual(rows, [
-    { source: "hook_success", key: "echo a", events: [], runs: 1, chars: 2, estTokens: 1, sessions: 1 },
+    { source: "hook_success", key: "echo a", events: [], runs: 1, chars: 2, estTokens: 1, sessions: 1, capped: 0, cappedBytes: 0 },
   ]);
 });
 
@@ -118,10 +118,10 @@ test("aggregateHooks on fixtures", async () => {
   assert.deepEqual(
     rows.map((r) => ({ ...r, key: r.source === "hook_success" ? r.key.slice(0, 8) : r.key })),
     [
-      { source: "hook_success", key: "5c32faa5", events: ["SessionStart"], runs: 31, chars: 220627, estTokens: 55157, sessions: 12 },
-      { source: "hook_success", key: "eadc6f2c", events: ["SessionStart"], runs: 34, chars: 177752, estTokens: 44438, sessions: 15 },
-      { source: "hook_success", key: "79337748", events: ["SessionStart"], runs: 24, chars: 27988, estTokens: 6997, sessions: 7 },
-      { source: "additional_context", key: "SessionStart", events: ["SessionStart"], runs: 1, chars: 1095, estTokens: 274, sessions: 1 },
+      { source: "hook_success", key: "5c32faa5", events: ["SessionStart"], runs: 31, chars: 220627, estTokens: 55157, sessions: 12, capped: 0, cappedBytes: 0 },
+      { source: "hook_success", key: "eadc6f2c", events: ["SessionStart"], runs: 34, chars: 177752, estTokens: 44438, sessions: 15, capped: 0, cappedBytes: 0 },
+      { source: "hook_success", key: "79337748", events: ["SessionStart"], runs: 24, chars: 27988, estTokens: 6997, sessions: 7, capped: 0, cappedBytes: 0 },
+      { source: "additional_context", key: "SessionStart", events: ["SessionStart"], runs: 1, chars: 1095, estTokens: 274, sessions: 1, capped: 0, cappedBytes: 0 },
     ],
   );
 });
@@ -281,4 +281,34 @@ test("refires on fixtures", async () => {
   const eighth = result.find((r) => r.session === "session-08");
   assert.equal(eighth?.runs, 15);
   assert.equal(eighth?.compactions, 4);
+});
+
+test("aggregateHooks counts capped runs", () => {
+  const sized = (command: string, content: string, outputSize?: number): Rec => ({
+    kind: "hook_success",
+    command,
+    content,
+    stderr: "",
+    outputPath: "fake/out.txt",
+    ...(outputSize === undefined ? {} : { outputSize }),
+  });
+  const rows = aggregateHooks([
+    parsed([
+      success("echo a", "x".repeat(10_000)),
+      success("echo a", "x".repeat(9_999)),
+      sized("echo a", "preview", 12_345),
+      // both reasons: still one capped run
+      sized("echo a", "x".repeat(10_000), 5),
+      // a path whose size is unknown still counts
+      sized("echo b", "ab"),
+      context(["x".repeat(10_000)], { hookName: "SessionStart" }),
+    ]),
+  ]);
+  const pick = rows.map(({ key, runs, chars, capped, cappedBytes }) => ({ key, runs, chars, capped, cappedBytes }));
+  assert.deepEqual(pick, [
+    { key: "echo a", runs: 4, chars: 30_006, capped: 3, cappedBytes: 12_350 },
+    { key: "SessionStart", runs: 1, chars: 10_000, capped: 0, cappedBytes: 0 },
+    { key: "echo b", runs: 1, chars: 2, capped: 1, cappedBytes: 0 },
+  ]);
+  assert.deepEqual(Object.keys(rows[0]!), ["source", "key", "events", "runs", "chars", "estTokens", "sessions", "capped", "cappedBytes"]);
 });

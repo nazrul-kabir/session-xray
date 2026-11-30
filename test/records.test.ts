@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -346,4 +347,58 @@ test("parseTranscripts never passes an error message on as the code", async () =
   const list = [failing(new Error("CANARY /fake/path")), failing(Object.assign(new Error("x"), { code: "CANARY /fake/path" }))];
   assert.deepEqual(await parseTranscripts(list, (_, code) => codes.push(code)), []);
   assert.deepEqual(codes, ["error", "error"]);
+});
+
+test("decodes outputPath from persistedOutputPath on hook_success only", () => {
+  const read = (a: Record<string, unknown>) => decode(attachment(a)) as unknown as Record<string, unknown>;
+  const hook = { type: "hook_success", command: "echo hi" };
+  assert.equal(read({ ...hook, persistedOutputPath: "fake/out.txt" }).outputPath, "fake/out.txt");
+  assert.equal(read({ ...hook, persistedOutputPath: 5 }).outputPath, undefined);
+  assert.equal(read(hook).outputPath, undefined);
+  const extra = { type: "hook_additional_context", content: [], persistedOutputPath: "fake/out.txt" };
+  assert.equal(read(extra).outputPath, undefined);
+});
+
+test("parseFile sizes referenced hook output", async (t) => {
+  const project = join(dir, "proj-sized");
+  const results = join(project, "s1", "tool-results");
+  mkdirSync(results, { recursive: true });
+  const inside = join(results, "hook-out.txt");
+  writeFileSync(inside, "x".repeat(12_345));
+  const outside = join(project, "outside.txt");
+  writeFileSync(outside, "y".repeat(77));
+  const hook = (persistedOutputPath?: string) =>
+    attachment({ type: "hook_success", command: "echo a", content: "preview", persistedOutputPath, persistedOutputSize: 999_999 });
+  const file = join(project, "s1.jsonl");
+  const paths = [inside, "tool-results/hook-out.txt", outside, "../outside.txt", join(results, "gone.txt"), undefined];
+  writeFileSync(file, paths.map((p) => JSON.stringify(hook(p)) + "\n").join(""));
+
+  // Spies on node:fs: only the transcript may be opened, and nothing outside the session dir may be stat'ed.
+  const stats: string[] = [];
+  const reads: string[] = [];
+  const spy = (name: "statSync" | "openSync" | "open" | "readFileSync" | "createReadStream", log: string[]) => {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    t.mock.method(fs, name, ((...args: unknown[]) => {
+      log.push(String(args[0]));
+      return real(...args);
+    }) as never);
+  };
+  spy("statSync", stats);
+  for (const name of ["openSync", "open", "readFileSync", "createReadStream"] as const) spy(name, reads);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const sizes = (parsed: Awaited<ReturnType<typeof parseFile>>) =>
+    parsed.records.map((rec) => (rec as unknown as { outputSize?: number }).outputSize);
+  const parsed = await parseFile(file);
+  assert.deepEqual(sizes(parsed), [12_345, 12_345, undefined, undefined, undefined, undefined]);
+  assert.ok(parsed.records.every((rec) => rec.kind === "hook_success" && rec.content === "preview"), "content changed");
+  assert.ok(!stats.some((p) => p.includes("outside.txt")), "stat outside the session dir");
+  assert.deepEqual(reads.filter((p) => p !== file), [], "a referenced file was opened");
+
+  // An explicit session dir replaces the default one.
+  assert.deepEqual(sizes(await parseFile(file, join(project, "other"))), paths.map(() => undefined));
 });

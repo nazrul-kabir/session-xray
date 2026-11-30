@@ -53,3 +53,8 @@ function list(dir: string): string[] {
     return [];
   }
 }
+
+// Size of a file that a transcript refers to, only if it is inside the session directory.
+export function referencedSize(sessionDir: string, ref: string): number | undefined {
+  throw new Error("not implemented");
+}

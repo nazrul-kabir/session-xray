@@ -164,7 +164,7 @@ test("--json carries the fixture numbers", (t) => {
   assert.equal(report.skills?.listings.resends, 3);
   assert.equal(report.skills?.invoked.length, 2);
   for (const row of report.hooks) {
-    assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions"]);
+    assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions", "capped", "cappedBytes"]);
   }
 });
 

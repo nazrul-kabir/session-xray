@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { findTranscripts } from "../src/discover.js";
+import { findTranscripts, referencedSize } from "../src/discover.js";
 
 // Never let a fallback reach a real config dir.
 delete process.env.CLAUDE_CONFIG_DIR;
@@ -104,4 +105,125 @@ test("fills project, sessionId, size, mtimeMs", (t) => {
   assert.deepEqual(findTranscripts({ home, configDir: "" }), [
     { file, project: "proj-a", sessionId: "abc-123", size: 8, mtimeMs: statSync(file).mtimeMs },
   ]);
+});
+
+// <proj>/<id>/ with one file in tool-results/, and things around it that must stay out of reach.
+function sessionLayout(t: TestContext) {
+  const base = tempDir(t);
+  const proj = join(base, "proj-a");
+  const session = join(proj, "s1");
+  const inside = put(join(session, "tool-results", "out.txt"), "x".repeat(123));
+  const outside = put(join(proj, "outside.txt"), "y".repeat(45));
+  const sibling = put(join(proj, "s1-evil", "out.txt"), "z".repeat(67));
+  return { base, proj, session, inside, outside, sibling };
+}
+
+// Records every stat and every open or read made through node:fs, including by named imports in src.
+function spyFs(t: TestContext) {
+  const stats: string[] = [];
+  const reads: string[] = [];
+  const spy = (target: object, name: string, log: string[]) => {
+    const methods = target as Record<string, (...args: unknown[]) => unknown>;
+    const real = methods[name]!;
+    t.mock.method(methods, name, (...args: unknown[]) => {
+      log.push(String(args[0]));
+      return real.apply(target, args);
+    });
+  };
+  for (const name of ["statSync", "lstatSync", "stat", "lstat"]) spy(fs, name, stats);
+  for (const name of ["stat", "lstat"]) spy(fs.promises, name, stats);
+  for (const name of ["openSync", "open", "readFileSync", "readFile", "createReadStream", "openAsBlob"]) spy(fs, name, reads);
+  for (const name of ["open", "readFile"]) spy(fs.promises, name, reads);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return { stats, reads };
+}
+
+// False, with the test skipped, where the platform forbids creating the link.
+function link(t: TestContext, target: string, path: string, type: "junction" | "file"): boolean {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "EPERM" && code !== "EACCES" && code !== "ENOSYS") throw error;
+    t.skip("cannot create links here (" + code + ")");
+    return false;
+  }
+}
+
+test("referencedSize stats a file inside the session dir and never reads it", (t) => {
+  const { session, inside } = sessionLayout(t);
+  const real = realpathSync.native(inside);
+  const { stats, reads } = spyFs(t);
+  for (const ref of [join("tool-results", "out.txt"), "tool-results/out.txt", inside]) {
+    stats.length = 0;
+    assert.equal(referencedSize(session, ref), 123, ref);
+    // Not vacuous: the spy sees the stat, and it is on the real path.
+    assert.deepEqual(stats, [real], ref);
+  }
+  assert.deepEqual(reads, [], "the referenced file was opened");
+});
+
+test("referencedSize never stats anything outside the session dir", (t) => {
+  const { base, proj, session, outside, sibling } = sessionLayout(t);
+  const { stats, reads } = spyFs(t);
+  const refs = [
+    "../outside.txt",
+    "tool-results/../../outside.txt",
+    outside,
+    "../s1-evil/out.txt",
+    sibling,
+    // the session dir itself and above
+    "",
+    ".",
+    session,
+    "tool-results/..",
+    "..",
+    proj,
+    base,
+  ];
+  for (const ref of refs) assert.equal(referencedSize(session, ref), undefined, JSON.stringify(ref));
+  assert.deepEqual(stats, [], "stat outside the session dir");
+  assert.deepEqual(reads, []);
+});
+
+test("referencedSize does not follow a junction or directory link out of the session dir", (t) => {
+  const { proj, session } = sessionLayout(t);
+  if (!link(t, join(proj, "s1-evil"), join(session, "escape"), "junction")) return;
+  const { stats, reads } = spyFs(t);
+  for (const ref of ["escape/out.txt", join(session, "escape", "out.txt"), "escape"]) {
+    assert.equal(referencedSize(session, ref), undefined, ref);
+  }
+  assert.deepEqual(stats, [], "stat outside the session dir");
+  assert.deepEqual(reads, []);
+});
+
+test("referencedSize does not follow a file symlink out of the session dir", (t) => {
+  const { session, outside } = sessionLayout(t);
+  if (!link(t, outside, join(session, "tool-results", "link.txt"), "file")) return;
+  const { stats, reads } = spyFs(t);
+  assert.equal(referencedSize(session, "tool-results/link.txt"), undefined);
+  assert.deepEqual(stats, [], "stat outside the session dir");
+  assert.deepEqual(reads, []);
+});
+
+test("referencedSize resolves a session dir that is itself reached through a link", (t) => {
+  const { base, session, inside } = sessionLayout(t);
+  const alias = join(base, "alias");
+  if (!link(t, session, alias, "junction")) return;
+  assert.equal(referencedSize(alias, "tool-results/out.txt"), 123);
+  assert.equal(referencedSize(alias, inside), 123);
+});
+
+test("referencedSize gives undefined for anything it cannot size", (t) => {
+  const { proj, session, outside } = sessionLayout(t);
+  for (const ref of ["tool-results/gone.txt", "tool-results", "bad\0name"]) {
+    assert.equal(referencedSize(session, ref), undefined, JSON.stringify(ref));
+  }
+  const missing = join(proj, "no-session");
+  for (const ref of ["tool-results/out.txt", outside, ""]) assert.equal(referencedSize(missing, ref), undefined, JSON.stringify(ref));
 });

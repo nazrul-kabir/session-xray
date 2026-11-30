@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -339,6 +339,21 @@ function canaryLines(tag: string): string {
     .join("");
 }
 
+const INSIDE_BYTES = 4321;
+
+// Two capped hooks for CANARY-A: one output file inside its session dir, one that escapes it.
+function addCappedHooks(project: string) {
+  const results = join(project, "CANARY-A", "tool-results");
+  mkdirSync(results, { recursive: true });
+  const inside = join(results, "CANARY-OUTPUT.txt");
+  writeFileSync(inside, "CANARY-FILE".padEnd(INSIDE_BYTES, "x"));
+  writeFileSync(join(project, "..", "CANARY-OUTSIDE.txt"), "CANARY-OUTSIDE".padEnd(999, "x"));
+  for (const persistedOutputPath of [inside, "../../CANARY-OUTSIDE.txt"]) {
+    const attachment = { type: "hook_success", command: "CANARY-CAPPED", hookEvent: "Stop", content: "CANARY-PREVIEW", persistedOutputPath };
+    appendFileSync(join(project, "CANARY-A.jsonl"), `${JSON.stringify({ type: "attachment", version: "CANARY-VERSION", attachment })}\n`);
+  }
+}
+
 // The 15 fixtures plus CANARY-A, CANARY-B and one UUID-named canary transcript.
 function canarySandbox(t: TestContext) {
   const box = sandbox(t);
@@ -348,6 +363,7 @@ function canarySandbox(t: TestContext) {
   add("CANARY-A", "A");
   add("CANARY-B", "B");
   add(canaryId, "U");
+  addCappedHooks(project);
   return { ...box, add };
 }
 
@@ -361,7 +377,7 @@ function assertClean(res: Result, dir: string, label: string) {
   for (const [stream, text] of [["stdout", res.stdout], ["stderr", res.stderr]] as const) {
     const where = `${label}: ${stream}`;
     assert.ok(!/canary/i.test(text), `${where} holds a canary`);
-    for (const word of [dir, JSON.stringify(dir).slice(1, -1), "proj-", ".jsonl", "Users"]) assert.ok(!text.includes(word), `${where} holds a path part`);
+    for (const word of [dir, JSON.stringify(dir).slice(1, -1), "proj-", ".jsonl", "Users", "tool-results"]) assert.ok(!text.includes(word), `${where} holds a path part`);
     const found = secrets.filter((s) => text.includes(s) || text.includes(JSON.stringify(s).slice(1, -1))).length;
     assert.equal(found, 0, `${where} holds fixture text`);
   }
@@ -556,4 +572,30 @@ test("--redact --json keeps the numbers", (t) => {
   assert.equal(redacted.sessions, plain.sessions);
   assert.equal(redacted.cost.totalUSD, plain.cost.totalUSD);
   assert.deepEqual(redacted.skills.listings, plain.skills.listings);
+});
+
+// The output path is a canary too: assertClean covers it in every --redact run above.
+test("capped output is sized only inside the session dir and its path is never printed", (t) => {
+  const { dir, run } = canarySandbox(t);
+  const bytes = INSIDE_BYTES.toLocaleString("en-US");
+  const line = "Capped hook output: 2 runs hit the 10,000-char cap; " + bytes + " bytes in referenced files (chars count only what reached context)";
+  const escapedDir = JSON.stringify(dir).slice(1, -1);
+  const words = ["tool-results", "CANARY-OUTPUT", "CANARY-OUTSIDE", "CANARY-FILE", "outputPath", dir, escapedDir];
+  for (const flags of [[], ["--redact"]]) {
+    const label = flags.join(" ") || "no flags";
+    const text = run(...flags);
+    assert.equal(text.status, 0, label);
+    assert.ok(text.stdout.split(/\r?\n/).includes(line), label + ": no capped line");
+    const json = run(...flags, "--json");
+    const rows: { capped: number; cappedBytes: number }[] = JSON.parse(json.stdout).hooks;
+    assert.equal(rows.reduce((sum, row) => sum + row.capped, 0), 2, label);
+    assert.equal(rows.reduce((sum, row) => sum + row.cappedBytes, 0), INSIDE_BYTES, label);
+    // With or without --redact, neither the path nor the file content comes out.
+    const shown = run(...flags, "show", "CANARY-A");
+    assert.equal(shown.status, 0, label);
+    for (const res of [text, json, shown]) {
+      const out = res.stdout + res.stderr;
+      words.forEach((word, i) => assert.ok(!out.includes(word), label + ": output holds forbidden word " + i));
+    }
+  }
 });

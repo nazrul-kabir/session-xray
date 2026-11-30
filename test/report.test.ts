@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseFile, type ParsedFile, type Rec } from "../src/parse/records.js";
 import { buildReport, formatSummary } from "../src/report.js";
+import { timeline } from "../src/show.js";
 
 const parsed = (records: Rec[], name = "s1"): ParsedFile => ({
   file: join("fake", `${name}.jsonl`),
@@ -241,4 +242,36 @@ test("window never carries raw timestamp text", () => {
   const to = "CANARY-TS 2026-02-01";
   const report = buildReport([parsed([success("echo a", 1, { timestamp: from }), success("echo a", 1, { timestamp: to })])]);
   assert.deepEqual(report.window, { from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+});
+
+test("formatSummary prints the capped line after Hook context", () => {
+  const capped = (command: string, outputSize?: number): Rec => ({
+    kind: "hook_success",
+    command,
+    content: "preview",
+    stderr: "",
+    outputPath: "CANARY-OUTPUT-PATH",
+    ...(outputSize === undefined ? {} : { outputSize }),
+  });
+  const files = [parsed([capped("echo a", 12_345), success("echo b", 10_000), success("echo c", 9_999)])];
+  const report = buildReport(files);
+  const lines = formatSummary(report).split("\n");
+  assert.match(lines[1]!, /^Hook context: 20,006 chars/);
+  assert.equal(lines[2], "Capped hook output: 2 runs hit the 10,000-char cap; 12,345 bytes in referenced files (chars count only what reached context)");
+  assert.equal(lines.filter((line) => line.startsWith("Capped")).length, 1);
+  // The path stays inside the parser.
+  for (const out of [JSON.stringify(report), lines.join("\n"), JSON.stringify(timeline(files[0]!))]) {
+    assert.ok(!out.includes("CANARY-OUTPUT-PATH"), "outputPath leaked");
+  }
+
+  const unsized = formatSummary(buildReport([parsed([capped("echo a")])]));
+  assert.ok(unsized.includes("Capped hook output: 1 runs hit the 10,000-char cap; 0 bytes in referenced files"));
+});
+
+test("formatSummary prints no capped line without capped runs", async () => {
+  for (const files of [await fixtures(), [parsed([success("echo a", 9_999)])]]) {
+    const report = buildReport(files);
+    assert.ok(!formatSummary(report).includes("Capped"));
+    assert.ok(report.hooks.every((row) => row.capped === 0 && row.cappedBytes === 0));
+  }
 });
