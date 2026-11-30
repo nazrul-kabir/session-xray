@@ -207,3 +207,60 @@ test("--json with filters and with nothing found", (t) => {
   assert.deepEqual(report.stopHooks.commands, []);
   assert.deepEqual(report.cost.sessions, []);
 });
+
+// Relative paths of everything in the sandbox, to check nothing was written.
+const entries = (dir: string) => (readdirSync(dir, { recursive: true }) as string[]).sort();
+
+// No file paths or project directory names in anything `show` prints.
+function assertNoPaths(text: string, dir: string) {
+  for (const secret of [dir, "proj-alpha", "proj-beta", ".jsonl"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
+}
+
+test("show prints a session timeline", (t) => {
+  const { dir, run } = sandbox(t);
+  const before = entries(dir);
+  const res = run("show", "session-08");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^session-08: 15 hook runs, 4 compactions, 6 skill listings\r?\n/);
+  assert.match(res.stdout, /391,337 -> 15,663/);
+  assertNoPaths(res.stdout, dir);
+  assert.deepEqual(entries(dir), before, "the CLI must not write files");
+});
+
+test("show accepts a unique prefix and prefers an exact id", (t) => {
+  const { dir, run } = sandbox(t);
+  const show = (id: string) => {
+    const res = run("show", id);
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+  assert.match(show("session-11"), /^session-11: 30 hook runs, 9 compactions, 10 skill listings\r?\n/);
+
+  const copy = (from: string, to: string) =>
+    copyFileSync(join(root, "test", "fixtures", "sessions", from), join(dir, "config", "projects", "proj-beta", to));
+  copy("session-08.jsonl", "fake-unique-id.jsonl");
+  copy("session-08.jsonl", "session-1.jsonl");
+  assert.match(show("fake-uni"), /^fake-unique-id: 15 hook runs,/);
+  assert.match(show("session-1"), /^session-1: 15 hook runs,/);
+});
+
+test("show rejects unknown and ambiguous ids", (t) => {
+  const { dir, run } = sandbox(t);
+  const rejected = (id: string) => {
+    const res = run("show", id);
+    assert.notEqual(res.status, 0);
+    assert.equal(res.stdout, "");
+    assertNoPaths(res.stderr, dir);
+    return res.stderr;
+  };
+  assert.match(rejected("nope"), /nope/);
+  const ambiguous = rejected("session-0");
+  assert.match(ambiguous, /ambiguous/i);
+  assert.match(ambiguous, /\b9\b/);
+});
+
+test("--help lists show", () => {
+  const res = cli("--help");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^\s+show\b.*<session>/m);
+});
