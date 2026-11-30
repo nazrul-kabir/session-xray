@@ -21,13 +21,14 @@ export interface Report {
 }
 
 export function buildReport(files: ParsedFile[]): Report {
-  let from: string | undefined;
-  let to: string | undefined;
+  let from = Infinity;
+  let to = -Infinity;
   for (const { records } of files) {
     for (const { timestamp } of records) {
-      if (timestamp === undefined || Number.isNaN(Date.parse(timestamp))) continue;
-      if (from === undefined || Date.parse(timestamp) < Date.parse(from)) from = timestamp;
-      if (to === undefined || Date.parse(timestamp) > Date.parse(to)) to = timestamp;
+      const time = Date.parse(timestamp ?? "");
+      if (Number.isNaN(time)) continue;
+      from = Math.min(from, time);
+      to = Math.max(to, time);
     }
   }
   const hooks = aggregateHooks(files);
@@ -40,7 +41,8 @@ export function buildReport(files: ParsedFile[]): Report {
     .sort((a, b) => b.totalCostUSD - a.totalCostUSD || compare(a.session, b.session));
   return {
     sessions: files.length,
-    window: from !== undefined && to !== undefined ? { from, to } : null,
+    // Re-printed from the parsed time: Date.parse is lenient, so the raw string can hold transcript text.
+    window: from <= to ? { from: new Date(from).toISOString(), to: new Date(to).toISOString() } : null,
     tokenEstimate: "chars/4, ±25%",
     totals: { runs: hooks.reduce((sum, row) => sum + row.runs, 0), chars, estTokens: Math.round(chars / 4) },
     hooks,
