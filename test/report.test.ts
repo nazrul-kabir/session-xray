@@ -229,3 +229,16 @@ test("formatSummary strips control chars from events and session names", () => {
   assert.match(out, /^Worst re-fire: s \[31m1, 1 SessionStart runs,/m);
   assert.match(out, /Pre Tool Use +echo b$/m);
 });
+
+test("window is normalized ISO", () => {
+  const report = buildReport([parsed([success("echo a", 1, { timestamp: "2026-01-01T00:00:00+02:00" })])]);
+  assert.deepEqual(report.window, { from: "2025-12-31T22:00:00.000Z", to: "2025-12-31T22:00:00.000Z" });
+});
+
+test("window never carries raw timestamp text", () => {
+  // Date.parse is lenient: both of these parse despite the free text.
+  const from = "CANARY-TS 2026-01-01";
+  const to = "CANARY-TS 2026-02-01";
+  const report = buildReport([parsed([success("echo a", 1, { timestamp: from }), success("echo a", 1, { timestamp: to })])]);
+  assert.deepEqual(report.window, { from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+});
