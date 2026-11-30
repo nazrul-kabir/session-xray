@@ -87,7 +87,7 @@ export function formatSummary(report: Report): string {
     `session-xray: ${int(sessions)} sessions, ${window ? `${day(window.from)} to ${day(window.to)}` : "no timestamps"}`,
     `Hook context: ${int(totals.chars)} chars, est. ${int(totals.estTokens)} tokens (±25%), ${int(totals.runs)} runs`,
     worst
-      ? `Worst re-fire: ${worst.session}, ${int(worst.runs)} SessionStart runs, ${int(worst.compactions)} compactions (${causes})`
+      ? `Worst re-fire: ${clean(worst.session)}, ${int(worst.runs)} SessionStart runs, ${int(worst.compactions)} compactions (${causes})`
       : "No SessionStart runs.",
     `Stop hooks: ${int(stop.runs)} runs, ${int(stop.errors)} errors, ${int(stop.blocked)} blocked`,
     cost.sessionsWithCost > 0
@@ -100,7 +100,7 @@ export function formatSummary(report: Report): string {
     "Top hooks by chars (est. tokens ±25%):",
     ...table([
       ["chars", "est. tokens", "runs", "sessions", "events", "command or key"],
-      ...hooks.slice(0, 10).map((row) => [int(row.chars), int(row.estTokens), int(row.runs), int(row.sessions), row.events.join(","), label(row)]),
+      ...hooks.slice(0, 10).map((row) => [int(row.chars), int(row.estTokens), int(row.runs), int(row.sessions), clean(row.events.join(",")), label(row)]),
     ]),
     "",
     ...(invoked.length > 0

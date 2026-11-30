@@ -206,5 +206,16 @@ export async function parseFile(file: string): Promise<ParsedFile> {
 }
 
 export async function parseTranscripts(list: Transcript[], onSkip: (t: Transcript, code: string) => void): Promise<ParsedFile[]> {
-  throw new Error("not implemented");
+  const parsed: ParsedFile[] = [];
+  // One at a time, so a large history does not open every file at once.
+  for (const t of list) {
+    try {
+      parsed.push(await parseFile(t.file));
+    } catch (error) {
+      // Only a plain code goes on: the message holds the file path.
+      const code = (error as NodeJS.ErrnoException).code;
+      onSkip(t, code !== undefined && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : "error");
+    }
+  }
+  return parsed;
 }

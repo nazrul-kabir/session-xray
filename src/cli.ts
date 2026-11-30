@@ -2,8 +2,8 @@
 import { Command } from "commander";
 import { readFileSync } from "node:fs";
 import { findTranscripts } from "./discover.js";
-import { parseFile, type ParsedFile } from "./parse/records.js";
-import { buildReport, formatSummary } from "./report.js";
+import { parseTranscripts } from "./parse/records.js";
+import { buildReport, clean, formatSummary } from "./report.js";
 import { formatTimeline, timeline } from "./show.js";
 
 const version = (() => {
@@ -25,11 +25,8 @@ const program = new Command()
     const from = since === undefined ? -Infinity : Date.parse(since);
     if (Number.isNaN(from)) program.error(`error: invalid --since date: ${since}`);
     const needle = project?.toLowerCase() ?? "";
-    const parsed: ParsedFile[] = [];
-    // One at a time, so a large history does not open every file at once.
-    for (const t of findTranscripts()) {
-      if (t.mtimeMs >= from && t.project.toLowerCase().includes(needle)) parsed.push(await parseFile(t.file));
-    }
+    const list = findTranscripts().filter((t) => t.mtimeMs >= from && t.project.toLowerCase().includes(needle));
+    const parsed = await parseTranscripts(list, (t, code) => console.error(`warning: skipped session ${clean(t.sessionId)}: cannot read it (${code})`));
     const report = buildReport(parsed);
     console.log(json ? JSON.stringify({ schemaVersion: 1, ...report }, null, 2) : formatSummary(report));
   });
@@ -45,7 +42,8 @@ program
     if (matches.length > 1) program.error(`error: ambiguous session id ${id}: ${matches.length} sessions match`);
     const [match] = matches;
     if (!match) program.error(`error: no session matches ${id}`);
-    console.log(formatTimeline(match.sessionId, timeline(await parseFile(match.file))));
+    const [parsed] = await parseTranscripts([match], (t, code) => program.error(`error: cannot read session ${clean(t.sessionId)} (${code})`));
+    console.log(formatTimeline(match.sessionId, timeline(parsed!)));
   });
 
 await program.parseAsync();
