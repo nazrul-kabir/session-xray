@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -62,6 +62,16 @@ function isUnder(dir: string, path: string): boolean {
   return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
 }
 
+// The texts that name a trusted dir: as given, its real path and, if it is a link, the link's target.
+// The target can differ from both (macOS /var, a Windows 8.3 TEMP).
+function spellings(dir: string, real: string): string[] {
+  try {
+    return [dir, real, resolve(dirname(dir), readlinkSync(dir))];
+  } catch {
+    return [dir, real]; // not a link
+  }
+}
+
 // Size of a file that a transcript refers to, only if it is inside the session directory.
 // The ref is transcript text: the file is only stat'ed, never opened.
 export function referencedSize(sessionDir: string, ref: string): number | undefined {
@@ -70,7 +80,7 @@ export function referencedSize(sessionDir: string, ref: string): number | undefi
     const path = resolve(base, ref);
     const realBase = realpathSync.native(base);
     // Text check first: merely resolving a UNC or pipe path contacts its server.
-    if (!isUnder(base, path) && !isUnder(realBase, path)) return undefined;
+    if (!spellings(base, realBase).some((dir) => isUnder(dir, path))) return undefined;
     // Then again on the real path: a link inside the session dir may point out of it.
     const target = realpathSync.native(path);
     if (!isUnder(realBase, target)) return undefined;
