@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { decode, dedupeAssistant, parseFile, type Rec } from "../src/parse/records.js";
+import type { Transcript } from "../src/discover.js";
+import { decode, dedupeAssistant, parseFile, parseTranscripts, type Rec } from "../src/parse/records.js";
 
 const dir = mkdtempSync(join(tmpdir(), "session-xray-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -319,4 +320,30 @@ test("parseFile dedupes within one file only", async () => {
     assert.equal(parsed.records.length, 1);
     assert.equal(parsed.duplicates, 0);
   }
+});
+
+const transcript = (file: string, sessionId: string): Transcript => ({ file, project: "proj-fake", sessionId, size: 0, mtimeMs: 0 });
+
+test("parseTranscripts skips unreadable files", async () => {
+  const fixture = join(dir, "session-08.jsonl");
+  copyFileSync(new URL("fixtures/sessions/session-08.jsonl", import.meta.url), fixture);
+  const missing = transcript(join(dir, "gone.jsonl"), "gone");
+  const skipped: [Transcript, string][] = [];
+  const parsed = await parseTranscripts([missing, transcript(fixture, "session-08")], (t, code) => skipped.push([t, code]));
+  assert.deepEqual(parsed.map((p) => p.file), [fixture]);
+  assert.deepEqual(skipped, [[missing, "ENOENT"]]);
+});
+
+test("parseTranscripts never passes an error message on as the code", async () => {
+  // An error with no code, and one whose code is not a plain constant.
+  const failing = (error: Error): Transcript => ({
+    ...transcript("", "bad"),
+    get file(): string {
+      throw error;
+    },
+  });
+  const codes: string[] = [];
+  const list = [failing(new Error("CANARY /fake/path")), failing(Object.assign(new Error("x"), { code: "CANARY /fake/path" }))];
+  assert.deepEqual(await parseTranscripts(list, (_, code) => codes.push(code)), []);
+  assert.deepEqual(codes, ["error", "error"]);
 });

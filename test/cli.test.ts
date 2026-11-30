@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -307,4 +307,47 @@ test("README sample output comes from the fixtures", (t) => {
   };
   check(blocks[0]!, /^session-xray: 15 sessions,/m);
   check(blocks[1]!, /^session-08:/m, "show", "session-08");
+});
+
+type Run = (...args: string[]) => { status: number | null; stdout: string; stderr: string };
+
+// session-05 cannot be read: the summary skips it, show fails, and neither names a path.
+function assertUnreadable(run: Run, dir: string) {
+  const noPaths = (text: string) => {
+    for (const secret of [dir, "proj-", ".jsonl", "permission denied"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
+  };
+
+  const all = run();
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, /^session-xray: 14 sessions,/m);
+  assert.match(all.stderr, /^warning: skipped session session-05: cannot read it \(EACCES\)\r?$/m);
+  noPaths(all.stderr);
+
+  const asJson = run("--json");
+  assert.equal(asJson.status, 0, asJson.stderr);
+  assert.equal(JSON.parse(asJson.stdout).sessions, 14); // the warning stays off stdout
+
+  const one = run("show", "session-05");
+  assert.notEqual(one.status, 0);
+  assert.equal(one.stdout, "");
+  assert.match(one.stderr, /^error: cannot read session session-05 \(EACCES\)\r?$/m);
+  noPaths(one.stderr);
+}
+
+test("unreadable transcript is skipped with a warning", { skip: process.platform === "win32" }, (t) => {
+  const { dir, run } = sandbox(t);
+  const file = join(dir, "config", "projects", "proj-alpha", "session-05.jsonl");
+  chmodSync(file, 0o000);
+  t.after(() => existsSync(file) && chmodSync(file, 0o600)); // may run after the sandbox is removed
+  assertUnreadable(run, dir);
+});
+
+test("a read error is reported without paths on every platform", (t) => {
+  const { dir } = sandbox(t);
+  const home = join(dir, "home");
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(dir, "config"), DENY_READ: "session-05.jsonl" };
+  const preload = new URL("deny-read.mjs", import.meta.url).href;
+  const run: Run = (...args) =>
+    spawnSync(process.execPath, ["--import", "tsx", "--import", preload, "src/cli.ts", ...args], { cwd: root, encoding: "utf8", env });
+  assertUnreadable(run, dir);
 });

@@ -212,3 +212,20 @@ test("formatSummary strips control chars from skill names and truncates them", (
   assert.ok(!text.includes(long.slice(0, 58)));
   assert.ok(!text.includes("fake-path"));
 });
+
+test("formatSummary strips control chars from events and session names", () => {
+  const out = formatSummary(
+    buildReport([
+      parsed(
+        [
+          success("echo a", 10, { hookEvent: "SessionStart", hookName: "SessionStart:startup" }),
+          success("echo b", 5, { hookEvent: "Pre\x1bTool\nUse" }),
+        ],
+        "s\x1b[31m1",
+      ),
+    ]),
+  );
+  assert.ok(!out.includes("\x1b"), "escape char in the output");
+  assert.match(out, /^Worst re-fire: s \[31m1, 1 SessionStart runs,/m);
+  assert.match(out, /Pre Tool Use +echo b$/m);
+});

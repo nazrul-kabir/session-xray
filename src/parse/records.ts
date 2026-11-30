@@ -1,3 +1,4 @@
+import type { Transcript } from "../discover.js";
 import { readJsonl } from "./jsonl.js";
 
 interface Base {
@@ -202,4 +203,8 @@ export async function parseFile(file: string): Promise<ParsedFile> {
     ...stats,
     unknown: Object.fromEntries([...unknown].map(([key, versions]) => [key, Object.fromEntries(versions)])),
   };
+}
+
+export async function parseTranscripts(list: Transcript[], onSkip: (t: Transcript, code: string) => void): Promise<ParsedFile[]> {
+  throw new Error("not implemented");
 }
