@@ -44,7 +44,7 @@ const rawTotal = () => rawCosts().reduce((sum, c) => sum + c.totalCostUSD, 0);
 
 test("buildReport on fixtures", async () => {
   const report = buildReport(await fixtures());
-  assert.deepEqual(Object.keys(report), ["sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"]);
+  assert.deepEqual(Object.keys(report), ["sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills", "versions"]);
   assert.equal(report.sessions, 15);
   assert.deepEqual(report.window, { from: "2026-10-04T17:34:14.941Z", to: "2026-11-30T06:50:31.159Z" });
   assert.equal(report.tokenEstimate, "chars/4, ±25%");

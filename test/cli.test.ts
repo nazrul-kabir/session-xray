@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandbox } from "./sandbox.js";
@@ -138,7 +138,7 @@ function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
   return { out: res.stdout, report: JSON.parse(res.stdout) };
 }
 
-const jsonKeys = ["schemaVersion", "redacted", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"];
+const jsonKeys = ["schemaVersion", "redacted", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills", "versions"];
 
 test("--json prints schemaVersion 1 first", (t) => {
   const { run } = sandbox(t);
@@ -305,6 +305,60 @@ test("README sample output comes from the fixtures", (t) => {
   };
   check(blocks[0]!, /^session-xray: 15 sessions,/m);
   check(blocks[1]!, /^session-08:/m, "show", "session-08");
+});
+
+test("fixtures print no version warning", (t) => {
+  const { run } = sandbox(t);
+  for (const args of [[], ["--json"], ["show", "session-15"]]) {
+    const res = run(...args);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr, "", args.join(" "));
+  }
+});
+
+test("outside version warns on stderr", (t) => {
+  const { dir, run } = sandbox(t);
+  const record = {
+    type: "attachment",
+    version: "2.1.280",
+    timestamp: "2026-11-01T00:00:00.000Z",
+    sessionId: "session-old",
+    attachment: { type: "hook_success", command: "echo a", hookEvent: "PreToolUse", hookName: "PreToolUse", content: "x" },
+  };
+  writeFileSync(join(dir, "config", "projects", "proj-beta", "session-old.jsonl"), `${JSON.stringify(record)}\n`);
+  const warning = (counts: string) =>
+    `warning: ${counts} sessions were written by Claude Code versions outside the tested range 2.1.286–2.1.332 (2.1.280); results may be incomplete.`;
+  const ok = (...args: string[]) => {
+    const res = run(...args);
+    assert.equal(res.status, 0, res.stderr);
+    return res;
+  };
+
+  const text = ok();
+  assert.equal(text.stderr.trim(), warning("1 of 16"));
+  assert.match(text.stdout, /^session-xray: 16 sessions,/m);
+  assert.doesNotMatch(text.stdout, /warning:|tested range/);
+
+  const asJson = ok("--json");
+  assert.equal(asJson.stderr.trim(), warning("1 of 16"));
+  const report = JSON.parse(asJson.stdout);
+  assert.deepEqual(report.versions.tested, { min: "2.1.286", max: "2.1.332" });
+  assert.equal(report.versions.seen["2.1.280"], 1);
+  assert.equal(report.versions.outsideSessions, 1);
+
+  const one = ok("show", "session-old");
+  assert.equal(one.stderr.trim(), warning("1 of 1"));
+  assert.match(one.stdout, /^session-old: 1 hook runs,/);
+  assert.doesNotMatch(one.stdout, /warning:|tested range/);
+
+  // Only the sessions that were looked at count.
+  assert.equal(ok("show", "session-15").stderr, "");
+  assert.equal(ok("--project", "alpha").stderr, "");
+});
+
+test("README documents the tested version range", () => {
+  const text = readme();
+  for (const needle of ["2.1.286", "2.1.332", "stderr"]) assert.ok(text.includes(needle), `README is missing ${needle}`);
 });
 
 type Run = (...args: string[]) => { status: number | null; stdout: string; stderr: string };

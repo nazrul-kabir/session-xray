@@ -45,7 +45,8 @@ function canary(): ParsedFile {
     { ...base, kind: "assistant", messageId: "CANARY-MESSAGE", model: "CANARY-MODEL" },
     { ...base, kind: "cost_state", totalCostUSD: 1, modelCosts: { "CANARY-MODEL": 0.5, "claude-CANARY": 0.5 } },
   ];
-  return { file: join("fake", "CANARY-SESSION.jsonl"), records, lines: records.length, bad: 0, duplicates: 0, unknown: {} };
+  const unknown = { "fake-type": { "CANARY-UNKNOWN-VERSION": 1 } };
+  return { file: join("fake", "CANARY-SESSION.jsonl"), records, lines: records.length, bad: 0, duplicates: 0, unknown };
 }
 
 const hasCanary = (value: unknown) => /canary/i.test(JSON.stringify(value));
@@ -209,6 +210,11 @@ test("redactReport rewrites exactly the transcript strings and does not change i
       listings: { count: 1, chars: 4, estTokens: 1, resends: 0, resendChars: 0 },
       invoked: [{ name: "claude-fake-1", ...row }],
     },
+    versions: {
+      tested: { min: "2.1.286", max: "2.1.332" },
+      seen: { "2.1.300": 2, "CANARY-V": 1, "2.1.300 CANARY": 1 },
+      outsideSessions: 1,
+    },
   };
   const before = structuredClone(input);
   const output = redactReport(input);
@@ -225,6 +231,7 @@ test("redactReport rewrites exactly the transcript strings and does not change i
   expected.cost.sessions[0]!.session = sha("CANARY-SESSION");
   expected.cost.sessions[0]!.modelCosts = { "claude-fake-1": 1, [sha("CANARY-MODEL")]: 1 };
   expected.skills.invoked[0]!.name = sha("claude-fake-1");
+  expected.versions.seen = { "2.1.300": 2, [sha("CANARY-V")]: 1, [sha("2.1.300 CANARY")]: 1 };
   // JSON round trip: an absent and an undefined trigger are the same.
   assert.deepEqual(JSON.parse(JSON.stringify(output)), expected);
 });
@@ -323,6 +330,10 @@ function canaryLines(tag: string): string {
     { ...base, type: "assistant", requestId: "CANARY-REQUEST", message: { id: `CANARY-MESSAGE-${tag}`, model: "CANARY-MODEL" } },
     { ...base, type: "cost-state", totalCostUSD: 1, modelUsage: { "CANARY-MODEL": { costUSD: 0.5 }, "claude-CANARY": { costUSD: 0.5 } } },
     { ...base, type: "CANARY-TYPE", subtype: "CANARY-SUBTYPE" },
+    // Versions are transcript text too: free text on known and unknown records, and one real version outside the tested range.
+    { ...base, version: "CANARY-UNKNOWN-VERSION", type: "CANARY-TYPE" },
+    { ...base, version: "2.1.280 CANARY-VERSION-SUFFIX", type: "assistant", message: { id: `CANARY-SUFFIX-${tag}` } },
+    { ...base, version: "2.1.280", type: "CANARY-TYPE" },
   ]
     .map((line) => `${JSON.stringify(line)}\n`)
     .join("");
@@ -367,6 +378,15 @@ function assertRedacted(res: Result, dir: string, args: string[]) {
   assert.deepEqual(redactedLeaks(report), [], label);
 }
 
+const canaryVersions = ["2.1.280 CANARY-VERSION-SUFFIX", "CANARY-UNKNOWN-VERSION", "CANARY-VERSION"];
+
+// The version warning is there, with the free-text versions hashed.
+function assertVersionWarning(stderr: string, counts: string, label: string) {
+  const list = ["2.1.280", ...canaryVersions.map(sha)].join(", ");
+  const line = `warning: ${counts} sessions were written by Claude Code versions outside the tested range 2.1.286–2.1.332 (${list}); results may be incomplete.`;
+  assert.ok(stderr.split(/\r?\n/).includes(line), `${label}: no redacted version warning`);
+}
+
 function assertRejected(res: Result, dir: string, label: string) {
   assertClean(res, dir, label);
   assert.notEqual(res.status, 0, `${label}: did not fail`);
@@ -390,6 +410,11 @@ test("leak test: summary and --json under --redact", (t) => {
     assertRedacted(res, dir, args);
     // Not vacuous: the canary rows are there, hashed.
     assert.ok(res.stdout.includes(sha("CANARY-SKILL")), `${args.join(" ")}: no hashed skill name`);
+    assertVersionWarning(res.stderr, args.includes("--project") ? "3 of 3" : "3 of 18", args.join(" "));
+    if (!args.includes("--json")) continue;
+    const { versions } = JSON.parse(res.stdout);
+    for (const v of ["2.1.280", ...canaryVersions.map(sha)]) assert.equal(versions.seen[v], 3, `${args.join(" ")}: versions.seen`);
+    assert.equal(versions.outsideSessions, 3);
   }
   for (const args of [["--redact", "--project", "CANARY-NOTHING"], ["--redact", "--json", "--project", "CANARY-NOTHING"]]) {
     assertRedacted(run(...args), dir, args);
@@ -402,8 +427,9 @@ test("leak test: show under --redact", (t) => {
     const res = run(...args);
     assertRedacted(res, dir, args);
     assert.ok(res.stdout.startsWith(`${label}: `), `${args.join(" ")}: wrong header label`);
+    return res;
   };
-  show(["show", "CANARY-A", "--redact"], sha("CANARY-A"));
+  assertVersionWarning(show(["show", "CANARY-A", "--redact"], sha("CANARY-A")).stderr, "1 of 1", "show CANARY-A");
   show(["--redact", "show", "CANARY-A"], sha("CANARY-A"));
   show(["show", "--redact", "CANARY-A"], sha("CANARY-A"));
   show(["--json", "show", "CANARY-B", "--redact"], sha("CANARY-B"));
@@ -497,6 +523,10 @@ test("canaries appear without --redact", (t) => {
   reaches([], "CANARY-COMMAND", "CANARY-SKILL", "CANARY-EVENT");
   reaches(["--json"], "CANARY-COMMAND", "CANARY-SKILL", "CANARY-STOP", "CANARY-MODEL", "CANARY-CONTEXT", "CANARY-TRIGGER", "CANARY-A");
   reaches(["show", "CANARY-A"], "CANARY-A:", "CANARY-COMMAND", "CANARY-NAME", "CANARY-TRIGGER");
+  // Version text reaches the warning and the histogram.
+  reaches([], "2.1.280", ...canaryVersions);
+  reaches(["--json"], ...canaryVersions);
+  reaches(["show", "CANARY-A"], ...canaryVersions);
   // Messages without the flag stay as they were.
   reaches(["show", "CANARY"], "error: ambiguous session id CANARY: 2 sessions match");
   reaches(["show", "nope-CANARY"], "error: no session matches nope-CANARY");
