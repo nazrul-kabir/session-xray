@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { findSubagents, findTranscripts, referencedSize } from "../src/discover.js";
 
 // Never let a fallback reach a real config dir.
@@ -134,13 +134,20 @@ function spyFs(t: TestContext) {
   for (const name of ["stat", "lstat"]) spy(fs.promises, name, stats);
   for (const name of ["openSync", "open", "readFileSync", "readFile", "createReadStream", "openAsBlob"]) spy(fs, name, reads);
   for (const name of ["open", "readFile"]) spy(fs.promises, name, reads);
+  // native first: the proxy that replaces realpathSync forwards .native to the original.
+  const resolved: string[] = [];
+  spy(fs.realpathSync, "native", resolved);
+  spy(fs, "realpathSync", resolved);
   syncBuiltinESMExports();
   t.after(() => {
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
-  return { stats, reads };
+  return { stats, reads, resolved };
 }
+
+// The calls that name something other than the session dir or a path under it.
+const outsideOf = (session: string, paths: string[]) => paths.filter((path) => path !== session && !path.startsWith(session + sep));
 
 // False, with the test skipped, where the platform forbids creating the link.
 function link(t: TestContext, target: string, path: string, type: "junction" | "file"): boolean {
@@ -170,7 +177,7 @@ test("referencedSize stats a file inside the session dir and never reads it", (t
 
 test("referencedSize never stats anything outside the session dir", (t) => {
   const { base, proj, session, outside, sibling } = sessionLayout(t);
-  const { stats, reads } = spyFs(t);
+  const { stats, reads, resolved } = spyFs(t);
   const refs = [
     "../outside.txt",
     "tool-results/../../outside.txt",
@@ -189,6 +196,32 @@ test("referencedSize never stats anything outside the session dir", (t) => {
   for (const ref of refs) assert.equal(referencedSize(session, ref), undefined, JSON.stringify(ref));
   assert.deepEqual(stats, [], "stat outside the session dir");
   assert.deepEqual(reads, []);
+  assert.deepEqual(outsideOf(session, resolved), [], "realpath outside the session dir");
+});
+
+test("referencedSize never resolves a UNC or device path", (t) => {
+  const { session } = sessionLayout(t);
+  const calls: string[] = [];
+  const real = realpathSync.native;
+  // Calls through only inside the session dir, so a failing run contacts no server.
+  t.mock.method(fs.realpathSync, "native", (path: string) => {
+    calls.push(path);
+    if (outsideOf(session, [path]).length) throw new Error("outside");
+    return real(path);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const refs = [String.raw`\\host\share\x`, "//host/share/x", String.raw`\\?\UNC\host\s\x`, String.raw`\\.\pipe\name`];
+  for (const ref of refs) {
+    calls.length = 0;
+    assert.equal(referencedSize(session, ref), undefined, ref);
+    assert.ok(!calls.includes(ref), ref);
+    // On POSIX a backslash is an ordinary filename character, so those refs stay inside the session dir.
+    assert.deepEqual(outsideOf(session, calls), [], ref);
+  }
 });
 
 test("referencedSize does not follow a junction or directory link out of the session dir", (t) => {

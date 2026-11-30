@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { findTranscripts, type Transcript } from "./discover.js";
 import { parseTranscripts } from "./parse/records.js";
 import { redactReport, redactSession, redactTimeline } from "./redact.js";
@@ -18,6 +18,27 @@ const version = (() => {
 
 // Read from argv, not the parsed options: commander's usage errors fire before parsing ends. Errs towards redacting.
 const redact = process.argv.slice(2).some((arg) => arg === "--redact" || arg.startsWith("--redact="));
+
+// A reader that closes early (`| head`) is a normal end, not a crash.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EPIPE") process.exit();
+    throw error;
+  });
+}
+
+// Asynchronous crashes bypass the catch around parseAsync, and their reports carry paths too.
+if (redact) {
+  const crash = () => {
+    try {
+      writeSync(2, "error: unexpected failure\n");
+    } finally {
+      process.exit(1);
+    }
+  };
+  process.on("uncaughtException", crash);
+  process.on("unhandledRejection", crash);
+}
 
 // The tool's own errors. Not program.error: under --redact its text is replaced below.
 function fail(message: string): never {

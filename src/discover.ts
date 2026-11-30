@@ -1,6 +1,6 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export interface Transcript {
   file: string;
@@ -56,16 +56,24 @@ function list(dir: string): string[] {
   }
 }
 
+// By path text alone: true if path is below dir.
+function isUnder(dir: string, path: string): boolean {
+  const inside = relative(dir, path);
+  return inside !== "" && !inside.startsWith("..") && !isAbsolute(inside);
+}
+
 // Size of a file that a transcript refers to, only if it is inside the session directory.
 // The ref is transcript text: the file is only stat'ed, never opened.
 export function referencedSize(sessionDir: string, ref: string): number | undefined {
   try {
-    const path = resolve(sessionDir, ref);
-    // Resolving a UNC path contacts its server, so one outside the session dir is not even resolved.
-    if (/^[\/]{2}/.test(path) && !path.startsWith(resolve(sessionDir) + sep)) return undefined;
+    const base = resolve(sessionDir);
+    const path = resolve(base, ref);
+    const realBase = realpathSync.native(base);
+    // Text check first: merely resolving a UNC or pipe path contacts its server.
+    if (!isUnder(base, path) && !isUnder(realBase, path)) return undefined;
+    // Then again on the real path: a link inside the session dir may point out of it.
     const target = realpathSync.native(path);
-    const inside = relative(realpathSync.native(sessionDir), target);
-    if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) return undefined;
+    if (!isUnder(realBase, target)) return undefined;
     const stat = statSync(target);
     return stat.isFile() ? stat.size : undefined;
   } catch {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn as spawnAsync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -532,4 +532,33 @@ test("README documents subagents", () => {
     paragraphs.some((p) => /subagent/.test(p) && /summary/i.test(p) && /\bshow\b/.test(p)),
     "README needs to say that subagent transcripts are included in the summary and in show",
   );
+});
+
+// Like `| head -c 0`: the read end of stdout is gone before the CLI writes.
+function closedReader(dir: string, ...args: string[]) {
+  const home = join(dir, "home");
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(dir, "config") };
+  const child = spawnAsync(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.destroy();
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  return new Promise<{ status: number | null; stderr: string }>((done) => child.on("close", (status) => done({ status, stderr })));
+}
+
+test("a reader that closes early is a quiet normal exit", async (t) => {
+  const { dir } = sandbox(t);
+  for (const args of [["show", "session-11"], ["--redact", "show", "session-11"], ["--json"], ["--redact"]]) {
+    assert.deepEqual(await closedReader(dir, ...args), { status: 0, stderr: "" }, args.join(" "));
+  }
+});
+
+test("--redact hides asynchronous crashes", (t) => {
+  const { spawn } = sandbox(t);
+  for (const crash of ["throw new Error('CANARY')", "Promise.reject(new Error('CANARY'))"]) {
+    // beforeExit: after the CLI has done its work and installed its handlers.
+    const preload = `data:text/javascript,process.once('beforeExit', () => { ${crash} })`;
+    const res = spawn(["--redact"], {}, [preload]);
+    assert.equal(res.status, 1, crash);
+    assert.equal(res.stderr.trim(), "error: unexpected failure", crash);
+  }
 });
