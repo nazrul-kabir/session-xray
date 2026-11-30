@@ -1,3 +1,5 @@
+import { basename, dirname, join } from "node:path";
+import { findSubagents, referencedSize, type Transcript } from "../discover.js";
 import { readJsonl } from "./jsonl.js";
 
 interface Base {
@@ -17,6 +19,8 @@ export type Rec = Base &
         stderr: string;
         exitCode?: number;
         durationMs?: number;
+        outputPath?: string;
+        outputSize?: number;
       }
     | { kind: "hook_additional_context"; content: string[]; hookName?: string; hookEvent?: string }
     | { kind: "stop_hook_summary"; hookCount: number; commands: string[]; hookErrors: unknown[]; preventedContinuation: boolean }
@@ -30,6 +34,8 @@ export type Rec = Base &
 
 export interface ParsedFile {
   file: string;
+  // Set on a subagent transcript: the file of the session it belongs to.
+  parent?: string;
   records: Rec[];
   lines: number;
   bad: number;
@@ -127,6 +133,8 @@ function decodeAttachment(a: Obj, base: Base): Rec | null {
         stderr: str(a.stderr) ?? "",
         exitCode: num(a.exitCode),
         durationMs: num(a.durationMs),
+        // Unverified for hooks: the name is borrowed from toolUseResult.persistedOutputPath (no capped hook sample).
+        outputPath: str(a.persistedOutputPath),
       };
     }
     case "hook_additional_context":
@@ -180,7 +188,7 @@ function unknownKey(raw: Obj): string {
   return sub === undefined ? type : `${type}:${sub}`;
 }
 
-export async function parseFile(file: string): Promise<ParsedFile> {
+export async function parseFile(file: string, sessionDir = join(dirname(file), basename(file, ".jsonl"))): Promise<ParsedFile> {
   const stats = { lines: 0, bad: 0 };
   const records: Rec[] = [];
   // Maps, because the keys come from the file and could be "__proto__" or "constructor".
@@ -188,6 +196,9 @@ export async function parseFile(file: string): Promise<ParsedFile> {
   for await (const raw of readJsonl(file, stats)) {
     const record = decode(raw);
     if (record) {
+      if (record.kind === "hook_success" && record.outputPath !== undefined) {
+        record.outputSize = referencedSize(sessionDir, record.outputPath);
+      }
       records.push(record);
       continue;
     }
@@ -202,4 +213,32 @@ export async function parseFile(file: string): Promise<ParsedFile> {
     ...stats,
     unknown: Object.fromEntries([...unknown].map(([key, versions]) => [key, Object.fromEntries(versions)])),
   };
+}
+
+// Each parent is followed by its subagents. For an unreadable subagent, t is the parent.
+export async function parseTranscripts(list: Transcript[], onSkip: (t: Transcript, code: string, subagent: boolean) => void): Promise<ParsedFile[]> {
+  const parsed: ParsedFile[] = [];
+  const skip = (t: Transcript, error: unknown, subagent: boolean) => {
+    // Only a plain code goes on: the message holds the file path.
+    const code = (error as NodeJS.ErrnoException).code;
+    onSkip(t, code !== undefined && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : "error", subagent);
+  };
+  // One at a time, so a large history does not open every file at once.
+  for (const t of list) {
+    try {
+      parsed.push(await parseFile(t.file));
+    } catch (error) {
+      skip(t, error, false);
+      continue;
+    }
+    for (const file of findSubagents(t)) {
+      try {
+        // A subagent's referenced output files are in its parent's session dir.
+        parsed.push({ ...(await parseFile(file, join(dirname(t.file), t.sessionId))), parent: t.file });
+      } catch (error) {
+        skip(t, error, true);
+      }
+    }
+  }
+  return parsed;
 }

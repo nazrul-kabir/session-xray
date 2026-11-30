@@ -1,10 +1,10 @@
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn as spawnAsync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sandbox } from "./sandbox.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkgPath = join(root, "package.json");
@@ -73,28 +73,6 @@ test("--help mentions session-xray", () => {
   assert.match(res.stdout, /session-xray/);
 });
 
-// Temp HOME and config dir, so the real ~/.claude is never read. projects: false leaves the config empty.
-function sandbox(t: TestContext, { projects = true } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "session-xray-cli-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const home = join(dir, "home");
-  const config = join(dir, "config");
-  mkdirSync(home);
-  mkdirSync(config);
-  for (let n = 1; projects && n <= 15; n++) {
-    const [project, mtime] = n <= 8 ? ["proj-alpha", "2026-01-01"] : ["proj-beta", "2026-06-01"];
-    const name = `session-${String(n).padStart(2, "0")}.jsonl`;
-    const target = join(config, "projects", project, name);
-    mkdirSync(join(config, "projects", project), { recursive: true });
-    copyFileSync(join(root, "test", "fixtures", "sessions", name), target);
-    utimesSync(target, new Date(mtime), new Date(mtime));
-  }
-  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config };
-  const run = (...args: string[]) =>
-    spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { cwd: root, encoding: "utf8", env });
-  return { dir, run };
-}
-
 // Runs the CLI, expects success and the given session count in the header (0 means the empty summary).
 function summary(run: ReturnType<typeof sandbox>["run"], sessions: number, ...args: string[]) {
   const res = run(...args);
@@ -160,13 +138,14 @@ function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
   return { out: res.stdout, report: JSON.parse(res.stdout) };
 }
 
-const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"];
+const jsonKeys = ["schemaVersion", "redacted", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills", "versions", "subagents"];
 
 test("--json prints schemaVersion 1 first", (t) => {
   const { run } = sandbox(t);
   const { out, report } = json(run);
   assert.equal(Object.keys(report)[0], "schemaVersion");
   assert.equal(report.schemaVersion, 1);
+  assert.equal(report.redacted, false);
   assert.deepEqual(Object.keys(report), jsonKeys);
   // Two-space indent, one trailing newline, nothing else on stdout.
   assert.equal(out, `${JSON.stringify(report, null, 2)}\n`);
@@ -185,7 +164,7 @@ test("--json carries the fixture numbers", (t) => {
   assert.equal(report.skills?.listings.resends, 3);
   assert.equal(report.skills?.invoked.length, 2);
   for (const row of report.hooks) {
-    assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions"]);
+    assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions", "capped", "cappedBytes"]);
   }
 });
 
@@ -277,15 +256,34 @@ function readme() {
 
 test("README documents usage", () => {
   const text = readme();
-  for (const needle of ["npx session-xray", "--since", "--project", "--json", "±25%", "cleanupPeriodDays", "cost-state"]) {
+  for (const needle of ["npx session-xray", "--since", "--project", "--json", "±25%", "cleanupPeriodDays", "cost-state", "--redact", "SHA-256"]) {
     assert.ok(text.includes(needle), `README is missing ${needle}`);
   }
   for (const pattern of [/\bshow\b/, /hooks/i, /skills/i, /read-only/i, /\blocal/i, /network/i, /Node(\.js)?\s*(>=\s*)?20/i, /chars\s*\/\s*4/i]) {
     assert.match(text, pattern);
   }
-  for (const marker of [":\\", "/Users/", "/home/", "\Users\\"]) {
+  for (const marker of [":\\", "/Users/", "/home/", "\\Users\\"]) {
     assert.ok(!text.includes(marker), `README contains the absolute path marker ${marker}`);
   }
+});
+
+test("README documents redaction", () => {
+  const text = readme();
+  assert.ok(!text.includes("it does not exist yet"), "README still says --redact does not exist");
+  assert.ok(!text.includes("Do not share the output yet"), "README still has the old warning block");
+  const section = text.split(/^## Redaction$/m)[1]?.split(/^## /m)[0];
+  assert.ok(section, "README needs a ## Redaction section");
+  for (const pattern of [/SHA-256/, /\b12\b/, /command/i, /skill/i, /session id/i, /UUID/, /number/i, /timestamp/i, /model/i, /version/i, /guess/i, /skim|review|check/i]) {
+    assert.match(section, pattern);
+  }
+  assert.match(text, /^session-xray --json --redact\b/m);
+});
+
+test("--help describes --redact", () => {
+  const res = cli("--help");
+  assert.equal(res.status, 0, res.stderr);
+  // Commander wraps long descriptions.
+  assert.match(res.stdout.replace(/\s+/g, " "), /--redact hash commands, skill and session names; drop paths and prompts, for sharing/);
 });
 
 test("README sample output comes from the fixtures", (t) => {
@@ -307,4 +305,260 @@ test("README sample output comes from the fixtures", (t) => {
   };
   check(blocks[0]!, /^session-xray: 15 sessions,/m);
   check(blocks[1]!, /^session-08:/m, "show", "session-08");
+});
+
+test("fixtures print no version warning", (t) => {
+  const { run } = sandbox(t);
+  for (const args of [[], ["--json"], ["show", "session-15"]]) {
+    const res = run(...args);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr, "", args.join(" "));
+  }
+});
+
+test("outside version warns on stderr", (t) => {
+  const { dir, run } = sandbox(t);
+  const record = {
+    type: "attachment",
+    version: "2.1.280",
+    timestamp: "2026-11-01T00:00:00.000Z",
+    sessionId: "session-old",
+    attachment: { type: "hook_success", command: "echo a", hookEvent: "PreToolUse", hookName: "PreToolUse", content: "x" },
+  };
+  writeFileSync(join(dir, "config", "projects", "proj-beta", "session-old.jsonl"), `${JSON.stringify(record)}\n`);
+  const warning = (counts: string) =>
+    `warning: ${counts} sessions were written by Claude Code versions outside the tested range 2.1.286–2.1.332 (2.1.280); results may be incomplete.`;
+  const ok = (...args: string[]) => {
+    const res = run(...args);
+    assert.equal(res.status, 0, res.stderr);
+    return res;
+  };
+
+  const text = ok();
+  assert.equal(text.stderr.trim(), warning("1 of 16"));
+  assert.match(text.stdout, /^session-xray: 16 sessions,/m);
+  assert.doesNotMatch(text.stdout, /warning:|tested range/);
+
+  const asJson = ok("--json");
+  assert.equal(asJson.stderr.trim(), warning("1 of 16"));
+  const report = JSON.parse(asJson.stdout);
+  assert.deepEqual(report.versions.tested, { min: "2.1.286", max: "2.1.332" });
+  assert.equal(report.versions.seen["2.1.280"], 1);
+  assert.equal(report.versions.outsideSessions, 1);
+
+  const one = ok("show", "session-old");
+  assert.equal(one.stderr.trim(), warning("1 of 1"));
+  assert.match(one.stdout, /^session-old: 1 hook runs,/);
+  assert.doesNotMatch(one.stdout, /warning:|tested range/);
+
+  // Only the sessions that were looked at count.
+  assert.equal(ok("show", "session-15").stderr, "");
+  assert.equal(ok("--project", "alpha").stderr, "");
+});
+
+test("README documents the tested version range", () => {
+  const text = readme();
+  for (const needle of ["2.1.286", "2.1.332", "stderr"]) assert.ok(text.includes(needle), `README is missing ${needle}`);
+});
+
+type Run = (...args: string[]) => { status: number | null; stdout: string; stderr: string };
+
+// session-05 cannot be read: the summary skips it, show fails, and neither names a path.
+function assertUnreadable(run: Run, dir: string) {
+  const noPaths = (text: string) => {
+    for (const secret of [dir, "proj-", ".jsonl", "permission denied"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
+  };
+
+  const all = run();
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, /^session-xray: 14 sessions,/m);
+  assert.match(all.stderr, /^warning: skipped session session-05: cannot read it \(EACCES\)\r?$/m);
+  noPaths(all.stderr);
+
+  const asJson = run("--json");
+  assert.equal(asJson.status, 0, asJson.stderr);
+  assert.equal(JSON.parse(asJson.stdout).sessions, 14); // the warning stays off stdout
+
+  const one = run("show", "session-05");
+  assert.notEqual(one.status, 0);
+  assert.equal(one.stdout, "");
+  assert.match(one.stderr, /^error: cannot read session session-05 \(EACCES\)\r?$/m);
+  noPaths(one.stderr);
+}
+
+test("unreadable transcript is skipped with a warning", { skip: process.platform === "win32" }, (t) => {
+  const { dir, run } = sandbox(t);
+  const file = join(dir, "config", "projects", "proj-alpha", "session-05.jsonl");
+  chmodSync(file, 0o000);
+  t.after(() => existsSync(file) && chmodSync(file, 0o600)); // may run after the sandbox is removed
+  assertUnreadable(run, dir);
+});
+
+test("a read error is reported without paths on every platform", (t) => {
+  const { dir } = sandbox(t);
+  const home = join(dir, "home");
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(dir, "config"), DENY_READ: "session-05.jsonl" };
+  const preload = new URL("deny-read.mjs", import.meta.url).href;
+  const run: Run = (...args) =>
+    spawnSync(process.execPath, ["--import", "tsx", "--import", preload, "src/cli.ts", ...args], { cwd: root, encoding: "utf8", env });
+  assertUnreadable(run, dir);
+});
+
+const SUB_CHARS = 1234;
+
+// A synthetic subagent of session-11 (proj-beta), shaped like a real one, with its .meta.json.
+function addSubagent(dir: string) {
+  const subagents = join(dir, "config", "projects", "proj-beta", "session-11", "subagents");
+  mkdirSync(subagents, { recursive: true });
+  const record = {
+    type: "attachment",
+    isSidechain: true,
+    agentId: "abc123",
+    sessionId: "session-11",
+    version: "2.1.317",
+    timestamp: "2026-11-01T00:00:00.000Z",
+    attachment: { type: "hook_success", command: "echo a", hookEvent: "SubagentStart", hookName: "SubagentStart", content: "x".repeat(SUB_CHARS) },
+  };
+  const file = join(subagents, "agent-abc123.jsonl");
+  writeFileSync(file, `${JSON.stringify(record)}\n`);
+  writeFileSync(join(subagents, "agent-abc123.meta.json"), JSON.stringify({ agentType: "fake-agent-type" }));
+  return file;
+}
+
+// No agent id, subagent path or .meta.json content.
+function assertNoAgent(text: string, dir: string) {
+  assertNoPaths(text, dir);
+  for (const secret of ["abc123", "subagents" + "/", "subagents" + "\\", "fake-agent-type", ".meta"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
+}
+
+test("subagents are included", (t) => {
+  const { dir, run } = sandbox(t);
+  const before = json(run).report;
+  // Older than the --since date below: the parent's mtime decides, not the subagent's.
+  utimesSync(addSubagent(dir), new Date("2020-01-01"), new Date("2020-01-01"));
+
+  const text = run();
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^session-xray: 15 sessions \(\+1 subagent transcripts\), /);
+  const { out, report } = json(run);
+  assert.equal(report.sessions, 15);
+  assert.equal(report.subagents, 1);
+  assert.equal(report.totals.chars, before.totals.chars + SUB_CHARS);
+  assert.equal(report.totals.runs, before.totals.runs + 1);
+  assert.equal(report.cost.totalUSD, before.cost.totalUSD);
+  for (const output of [text.stdout, text.stderr, out]) assertNoAgent(output, dir);
+
+  assert.equal(json(run, "--project", "beta").report.subagents, 1);
+  assert.equal(json(run, "--since", "2026-03-01").report.subagents, 1);
+  const alpha = json(run, "--project", "alpha").report;
+  assert.equal(alpha.subagents, 0);
+  assert.equal(alpha.sessions, 8);
+  assert.match(summary(run, 8, "--project", "alpha"), /^session-xray: 8 sessions, /);
+});
+
+test("an unreadable subagent is skipped and its parent kept", (t) => {
+  const { dir, spawn } = sandbox(t);
+  addSubagent(dir);
+  const run = (...args: string[]) => spawn(args, { DENY_READ: "agent-abc123.jsonl" }, [new URL("deny-read.mjs", import.meta.url).href]);
+
+  const res = run("--json");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /^warning: skipped (session )?subagent of session-11: cannot read it \(EACCES\)\r?$/m);
+  const report = JSON.parse(res.stdout);
+  assert.equal(report.sessions, 15);
+  assert.equal(report.subagents, 0);
+  assert.equal(report.totals.chars, 427462);
+  assertNoAgent(res.stderr + res.stdout, dir);
+
+  // show still prints the parent, warns, and has no timeline for the skipped file.
+  const shown = run("show", "session-11");
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.match(shown.stdout, /^session-11: 30 hook runs,/);
+  assert.match(shown.stderr, /^warning: skipped (session )?subagent of session-11: cannot read it \(EACCES\)\r?$/m);
+  assert.doesNotMatch(shown.stdout, /session-11 subagent/);
+  assertNoAgent(shown.stderr + shown.stdout, dir);
+});
+
+test("show prints subagent timelines", (t) => {
+  const { dir, run } = sandbox(t);
+  const show = (...args: string[]) => {
+    const res = run("show", ...args);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr, "", args.join(" "));
+    return res.stdout;
+  };
+  const parent = show("session-11");
+  const other = show("session-08");
+  const first = addSubagent(dir);
+  // A second one, to pin the order and the numbering.
+  const attachment = { type: "hook_success", command: "echo b", hookEvent: "SubagentStart", hookName: "SubagentStart", content: "yy" };
+  const second = { type: "attachment", agentId: "def456", sessionId: "session-11", version: "2.1.317", timestamp: "2026-11-01T00:00:01.000Z", attachment };
+  writeFileSync(join(first, "..", "agent-def456.jsonl"), `${JSON.stringify(second)}\n`);
+
+  const out = show("session-11");
+  assert.match(out, /^session-11: 30 hook runs, 9 compactions, 10 skill listings\r?\n/);
+  assert.match(out, /^session-11 subagent 1: 1 hook runs/m);
+  const subagent = (i: number, line: string) => `session-11 subagent ${i}: 1 hook runs, 0 compactions, 0 skill listings\n${line}\n`;
+  assert.equal(
+    out,
+    [
+      parent,
+      subagent(1, "2026-11-01 00:00:00  hook     SubagentStart  1,234 chars  echo a"),
+      subagent(2, "2026-11-01 00:00:01  hook     SubagentStart  2 chars  echo b"),
+    ].join("\n"),
+  );
+  assertNoAgent(out, dir);
+  assert.ok(!out.includes("def456"), "leaked def456");
+
+  assert.equal(show("session-08"), other);
+});
+
+test("show warns about a subagent's version", (t) => {
+  const { dir, run } = sandbox(t);
+  const file = addSubagent(dir);
+  writeFileSync(file, readFileSync(file, "utf8").replace("2.1.317", "2.1.280"));
+  const res = run("show", "session-11");
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(
+    res.stderr.trim(),
+    "warning: 1 of 1 sessions were written by Claude Code versions outside the tested range 2.1.286–2.1.332 (2.1.280); results may be incomplete.",
+  );
+  assert.doesNotMatch(res.stdout, /warning:|tested range/);
+});
+
+test("README documents subagents", () => {
+  const paragraphs = readme().split("\n\n");
+  assert.ok(
+    paragraphs.some((p) => /subagent/.test(p) && /summary/i.test(p) && /\bshow\b/.test(p)),
+    "README needs to say that subagent transcripts are included in the summary and in show",
+  );
+});
+
+// Like `| head -c 0`: the read end of stdout is gone before the CLI writes.
+function closedReader(dir: string, ...args: string[]) {
+  const home = join(dir, "home");
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(dir, "config") };
+  const child = spawnAsync(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.destroy();
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  return new Promise<{ status: number | null; stderr: string }>((done) => child.on("close", (status) => done({ status, stderr })));
+}
+
+test("a reader that closes early is a quiet normal exit", async (t) => {
+  const { dir } = sandbox(t);
+  for (const args of [["show", "session-11"], ["--redact", "show", "session-11"], ["--json"], ["--redact"]]) {
+    assert.deepEqual(await closedReader(dir, ...args), { status: 0, stderr: "" }, args.join(" "));
+  }
+});
+
+test("--redact hides asynchronous crashes", (t) => {
+  const { spawn } = sandbox(t);
+  for (const crash of ["throw new Error('CANARY')", "Promise.reject(new Error('CANARY'))"]) {
+    // beforeExit: after the CLI has done its work and installed its handlers.
+    const preload = `data:text/javascript,process.once('beforeExit', () => { ${crash} })`;
+    const res = spawn(["--redact"], {}, [preload]);
+    assert.equal(res.status, 1, crash);
+    assert.equal(res.stderr.trim(), "error: unexpected failure", crash);
+  }
 });

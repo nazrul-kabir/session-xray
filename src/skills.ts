@@ -9,7 +9,7 @@ export interface Skills {
 export function skills(files: ParsedFile[]): Skills {
   const listings = { count: 0, chars: 0, estTokens: 0, resends: 0, resendChars: 0 };
   const rows = new Map<string, { runs: number; chars: number; files: Set<string> }>();
-  for (const { file, records } of files) {
+  for (const { file, parent, records } of files) {
     for (const r of records) {
       if (r.kind === "skill_listing") {
         listings.count++;
@@ -24,7 +24,7 @@ export function skills(files: ParsedFile[]): Skills {
           rows.set(name, row);
           row.runs++;
           row.chars += content.length;
-          row.files.add(file);
+          row.files.add(parent ?? file);
         }
       }
     }
