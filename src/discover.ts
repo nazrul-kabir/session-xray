@@ -1,6 +1,6 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface Transcript {
   file: string;
@@ -55,6 +55,18 @@ function list(dir: string): string[] {
 }
 
 // Size of a file that a transcript refers to, only if it is inside the session directory.
+// The ref is transcript text: the file is only stat'ed, never opened.
 export function referencedSize(sessionDir: string, ref: string): number | undefined {
-  throw new Error("not implemented");
+  try {
+    const path = resolve(sessionDir, ref);
+    // Resolving a UNC path contacts its server, so one outside the session dir is not even resolved.
+    if (/^[\/]{2}/.test(path) && !path.startsWith(resolve(sessionDir) + sep)) return undefined;
+    const target = realpathSync.native(path);
+    const inside = relative(realpathSync.native(sessionDir), target);
+    if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) return undefined;
+    const stat = statSync(target);
+    return stat.isFile() ? stat.size : undefined;
+  } catch {
+    return undefined;
+  }
 }

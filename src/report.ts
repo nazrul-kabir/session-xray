@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { sessionCost } from "./cost.js";
-import { aggregateHooks, compare, refires, stopHooks, type HookRow, type Refire, type StopHooks } from "./hooks.js";
+import { aggregateHooks, compare, OUTPUT_CAP, refires, stopHooks, type HookRow, type Refire, type StopHooks } from "./hooks.js";
 import type { ParsedFile } from "./parse/records.js";
 import { skills, type Skills } from "./skills.js";
 import { versions, type Versions } from "./version.js";
@@ -82,6 +82,8 @@ export function formatSummary(report: Report): string {
   const footer = "Note: Claude Code deletes transcripts older than cleanupPeriodDays (default 30).";
   if (sessions === 0) return `No sessions found.\n\n${footer}`;
 
+  const capped = hooks.reduce((sum, row) => sum + row.capped, 0);
+  const cappedBytes = hooks.reduce((sum, row) => sum + row.cappedBytes, 0);
   const worst = report.refires[0];
   const causes = Object.entries(worst?.causes ?? {})
     .filter(([, n]) => n > 0)
@@ -91,6 +93,9 @@ export function formatSummary(report: Report): string {
   return [
     `session-xray: ${int(sessions)} sessions, ${window ? `${day(window.from)} to ${day(window.to)}` : "no timestamps"}`,
     `Hook context: ${int(totals.chars)} chars, est. ${int(totals.estTokens)} tokens (±25%), ${int(totals.runs)} runs`,
+    ...(capped > 0
+      ? [`Capped hook output: ${int(capped)} runs hit the ${int(OUTPUT_CAP)}-char cap; ${int(cappedBytes)} bytes in referenced files (chars count only what reached context)`]
+      : []),
     worst
       ? `Worst re-fire: ${clean(worst.session)}, ${int(worst.runs)} SessionStart runs, ${int(worst.compactions)} compactions (${causes})`
       : "No SessionStart runs.",

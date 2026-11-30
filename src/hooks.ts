@@ -9,10 +9,15 @@ export interface HookRow {
   chars: number;
   estTokens: number;
   sessions: number;
+  capped: number;
+  cappedBytes: number;
 }
 
 // Code-unit order, not localeCompare: output must not depend on the machine's locale.
 export const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+// Claude Code caps the hook output that reaches context.
+export const OUTPUT_CAP = 10_000;
 
 // Source, key and size of one hook record; shared with the session timeline.
 export function hookEntry(r: Extract<Rec, { kind: "hook_success" | "hook_additional_context" }>) {
@@ -22,22 +27,26 @@ export function hookEntry(r: Extract<Rec, { kind: "hook_success" | "hook_additio
 }
 
 export function aggregateHooks(files: ParsedFile[]): HookRow[] {
-  const rows = new Map<string, { source: HookRow["source"]; key: string; events: Set<string>; runs: number; chars: number; files: Set<string> }>();
+  const rows = new Map<string, { source: HookRow["source"]; key: string; events: Set<string>; runs: number; chars: number; files: Set<string>; capped: number; cappedBytes: number }>();
   for (const { file, records } of files) {
     for (const r of records) {
       if (r.kind !== "hook_success" && r.kind !== "hook_additional_context") continue;
       const { source, key, chars } = hookEntry(r);
       const id = JSON.stringify([source, key]);
-      const row = rows.get(id) ?? { source, key, events: new Set<string>(), runs: 0, chars: 0, files: new Set<string>() };
+      const row = rows.get(id) ?? { source, key, events: new Set<string>(), runs: 0, chars: 0, files: new Set<string>(), capped: 0, cappedBytes: 0 };
       rows.set(id, row);
       if (r.hookEvent !== undefined) row.events.add(r.hookEvent);
       row.runs++;
       row.chars += chars;
       row.files.add(file);
+      if (r.kind === "hook_success" && (r.content.length >= OUTPUT_CAP || r.outputPath !== undefined)) {
+        row.capped++;
+        row.cappedBytes += r.outputSize ?? 0;
+      }
     }
   }
   return [...rows.values()]
-    .map(({ source, key, events, runs, chars, files }) => ({
+    .map(({ source, key, events, runs, chars, files, capped, cappedBytes }) => ({
       source,
       key,
       events: [...events].sort(),
@@ -45,6 +54,8 @@ export function aggregateHooks(files: ParsedFile[]): HookRow[] {
       chars,
       estTokens: Math.round(chars / 4),
       sessions: files.size,
+      capped,
+      cappedBytes,
     }))
     .sort((a, b) => b.chars - a.chars || compare(a.key, b.key) || compare(a.source, b.source));
 }

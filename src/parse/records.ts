@@ -1,4 +1,5 @@
-import type { Transcript } from "../discover.js";
+import { basename, dirname, join } from "node:path";
+import { referencedSize, type Transcript } from "../discover.js";
 import { readJsonl } from "./jsonl.js";
 
 interface Base {
@@ -18,6 +19,8 @@ export type Rec = Base &
         stderr: string;
         exitCode?: number;
         durationMs?: number;
+        outputPath?: string;
+        outputSize?: number;
       }
     | { kind: "hook_additional_context"; content: string[]; hookName?: string; hookEvent?: string }
     | { kind: "stop_hook_summary"; hookCount: number; commands: string[]; hookErrors: unknown[]; preventedContinuation: boolean }
@@ -128,6 +131,8 @@ function decodeAttachment(a: Obj, base: Base): Rec | null {
         stderr: str(a.stderr) ?? "",
         exitCode: num(a.exitCode),
         durationMs: num(a.durationMs),
+        // Unverified for hooks: the name is borrowed from toolUseResult.persistedOutputPath (no capped hook sample).
+        outputPath: str(a.persistedOutputPath),
       };
     }
     case "hook_additional_context":
@@ -181,7 +186,7 @@ function unknownKey(raw: Obj): string {
   return sub === undefined ? type : `${type}:${sub}`;
 }
 
-export async function parseFile(file: string): Promise<ParsedFile> {
+export async function parseFile(file: string, sessionDir = join(dirname(file), basename(file, ".jsonl"))): Promise<ParsedFile> {
   const stats = { lines: 0, bad: 0 };
   const records: Rec[] = [];
   // Maps, because the keys come from the file and could be "__proto__" or "constructor".
@@ -189,6 +194,9 @@ export async function parseFile(file: string): Promise<ParsedFile> {
   for await (const raw of readJsonl(file, stats)) {
     const record = decode(raw);
     if (record) {
+      if (record.kind === "hook_success" && record.outputPath !== undefined) {
+        record.outputSize = referencedSize(sessionDir, record.outputPath);
+      }
       records.push(record);
       continue;
     }
