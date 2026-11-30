@@ -103,9 +103,8 @@ export function refires(files: ParsedFile[]): Refire[] {
       if (r.kind === "compact_boundary") {
         boundary = { index: ++compactions, trigger: r.trigger };
       } else if (r.kind === "hook_success" && r.hookEvent === "SessionStart") {
-        const suffix = r.hookName?.replace(/^SessionStart:/, "");
-        // A bare "startup" without the prefix is not a suffix, so it stays unknown.
-        const cause = suffix !== undefined && suffix !== r.hookName && CAUSES.includes(suffix) ? (suffix as RefireCause) : "unknown";
+        const [event, suffix = ""] = r.hookName?.split(/:(.*)/s) ?? [];
+        const cause = event === "SessionStart" && CAUSES.includes(suffix) ? (suffix as RefireCause) : "unknown";
         causes[cause]++;
         events.push({ cause, boundary });
       }
