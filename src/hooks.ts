@@ -43,3 +43,15 @@ export function aggregateHooks(files: ParsedFile[]): HookRow[] {
     }))
     .sort((a, b) => b.chars - a.chars || compare(a.key, b.key) || compare(a.source, b.source));
 }
+
+export interface StopHooks {
+  summaries: number;
+  runs: number;
+  errors: number;
+  blocked: number;
+  commands: { command: string; runs: number }[];
+}
+
+export function stopHooks(files: ParsedFile[]): StopHooks {
+  throw new Error("not implemented");
+}

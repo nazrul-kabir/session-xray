@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { aggregateHooks } from "../src/hooks.js";
+import { aggregateHooks, stopHooks } from "../src/hooks.js";
 import { parseFile, type ParsedFile, type Rec } from "../src/parse/records.js";
 
 const parsed = (records: Rec[], name = "s1"): ParsedFile => ({
@@ -123,5 +123,62 @@ test("aggregateHooks on fixtures", async () => {
       { source: "hook_success", key: "79337748", events: ["SessionStart"], runs: 24, chars: 27988, estTokens: 6997, sessions: 7 },
       { source: "additional_context", key: "SessionStart", events: ["SessionStart"], runs: 1, chars: 1095, estTokens: 274, sessions: 1 },
     ],
+  );
+});
+
+const stop = (commands: string[], rest: { hookCount?: number; hookErrors?: unknown[]; preventedContinuation?: boolean } = {}): Rec => ({
+  kind: "stop_hook_summary",
+  hookCount: commands.length,
+  commands,
+  hookErrors: [],
+  preventedContinuation: false,
+  ...rest,
+});
+
+test("stopHooks counts runs, errors and blocks", () => {
+  const result = stopHooks([
+    parsed([stop(["echo c", "echo b"], { hookErrors: ["fake error", "fake error 2"], preventedContinuation: true }), success("echo z", "x")], "s1"),
+    parsed([stop(["echo a", "echo a"]), stop(["echo c"], { hookErrors: ["fake error"] })], "s2"),
+  ]);
+  // Ties on runs are ordered by command; errors are totals, never attributed to a command.
+  assert.deepEqual(result, {
+    summaries: 3,
+    runs: 5,
+    errors: 3,
+    blocked: 1,
+    commands: [
+      { command: "echo a", runs: 2 },
+      { command: "echo c", runs: 2 },
+      { command: "echo b", runs: 1 },
+    ],
+  });
+});
+
+test("stopHooks uses hookCount for runs", () => {
+  const result = stopHooks([parsed([stop(["echo a"], { hookCount: 3 })])]);
+  assert.equal(result.runs, 3);
+  assert.deepEqual(result.commands, [{ command: "echo a", runs: 1 }]);
+});
+
+test("stopHooks on empty input", () => {
+  const zero = { summaries: 0, runs: 0, errors: 0, blocked: 0, commands: [] };
+  assert.deepEqual(stopHooks([]), zero);
+  assert.deepEqual(stopHooks([parsed([success("echo a", "x")])]), zero);
+});
+
+test("stopHooks on fixtures", async () => {
+  const result = stopHooks(await fixtures());
+  assert.deepEqual(
+    { ...result, commands: result.commands.map((c) => ({ ...c, command: c.command.slice(0, 8) })) },
+    {
+      summaries: 177,
+      runs: 414,
+      errors: 42,
+      blocked: 0,
+      commands: [
+        { command: "a8f6dff4", runs: 354 },
+        { command: "9a2a12ca", runs: 60 },
+      ],
+    },
   );
 });
