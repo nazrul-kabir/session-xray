@@ -470,9 +470,66 @@ test("an unreadable subagent is skipped and its parent kept", (t) => {
   assert.equal(report.totals.chars, 427462);
   assertNoAgent(res.stderr + res.stdout, dir);
 
-  // show still prints the parent.
+  // show still prints the parent, warns, and has no timeline for the skipped file.
   const shown = run("show", "session-11");
   assert.equal(shown.status, 0, shown.stderr);
   assert.match(shown.stdout, /^session-11: 30 hook runs,/);
+  assert.match(shown.stderr, /^warning: skipped (session )?subagent of session-11: cannot read it \(EACCES\)\r?$/m);
+  assert.doesNotMatch(shown.stdout, /session-11 subagent/);
   assertNoAgent(shown.stderr + shown.stdout, dir);
+});
+
+test("show prints subagent timelines", (t) => {
+  const { dir, run } = sandbox(t);
+  const show = (...args: string[]) => {
+    const res = run("show", ...args);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr, "", args.join(" "));
+    return res.stdout;
+  };
+  const parent = show("session-11");
+  const other = show("session-08");
+  const first = addSubagent(dir);
+  // A second one, to pin the order and the numbering.
+  const attachment = { type: "hook_success", command: "echo b", hookEvent: "SubagentStart", hookName: "SubagentStart", content: "yy" };
+  const second = { type: "attachment", agentId: "def456", sessionId: "session-11", version: "2.1.317", timestamp: "2026-11-01T00:00:01.000Z", attachment };
+  writeFileSync(join(first, "..", "agent-def456.jsonl"), `${JSON.stringify(second)}\n`);
+
+  const out = show("session-11");
+  assert.match(out, /^session-11: 30 hook runs, 9 compactions, 10 skill listings\r?\n/);
+  assert.match(out, /^session-11 subagent 1: 1 hook runs/m);
+  const subagent = (i: number, line: string) => `session-11 subagent ${i}: 1 hook runs, 0 compactions, 0 skill listings\n${line}\n`;
+  assert.equal(
+    out,
+    [
+      parent,
+      subagent(1, "2026-11-01 00:00:00  hook     SubagentStart  1,234 chars  echo a"),
+      subagent(2, "2026-11-01 00:00:01  hook     SubagentStart  2 chars  echo b"),
+    ].join("\n"),
+  );
+  assertNoAgent(out, dir);
+  assert.ok(!out.includes("def456"), "leaked def456");
+
+  assert.equal(show("session-08"), other);
+});
+
+test("show warns about a subagent's version", (t) => {
+  const { dir, run } = sandbox(t);
+  const file = addSubagent(dir);
+  writeFileSync(file, readFileSync(file, "utf8").replace("2.1.317", "2.1.280"));
+  const res = run("show", "session-11");
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(
+    res.stderr.trim(),
+    "warning: 1 of 1 sessions were written by Claude Code versions outside the tested range 2.1.286–2.1.332 (2.1.280); results may be incomplete.",
+  );
+  assert.doesNotMatch(res.stdout, /warning:|tested range/);
+});
+
+test("README documents subagents", () => {
+  const paragraphs = readme().split("\n\n");
+  assert.ok(
+    paragraphs.some((p) => /subagent/.test(p) && /summary/i.test(p) && /\bshow\b/.test(p)),
+    "README needs to say that subagent transcripts are included in the summary and in show",
+  );
 });

@@ -475,6 +475,18 @@ test("leak test: show under --redact", (t) => {
   show(["--since", "CANARY-DATE", "--project", "CANARY", "show", "CANARY-A", "--redact"], sha("CANARY-A"));
   show(["show", canaryId.slice(0, 8), "--redact"], canaryId);
   for (const name of names) show(["show", name, "--redact"], sha(name));
+  // The subagent timeline is there, hashed: no agent id or file name (assertClean covers the canaries).
+  for (const args of [["show", "CANARY-A", "--redact"], ["--redact", "show", "CANARY-A"]]) {
+    const { stdout, stderr } = show(args, sha("CANARY-A"));
+    const label = args.join(" ");
+    const lines = stdout.split(/\r?\n/);
+    const start = lines.indexOf(`${sha("CANARY-A")} subagent 1: 1 hook runs, 0 compactions, 0 skill listings`);
+    assert.ok(start > 0, `${label}: no subagent timeline`);
+    assert.equal(lines[start - 1], "", `${label}: no blank line before the subagent`);
+    assert.ok(lines[start + 1]!.includes(sha(subCommand)), `${label}: no hashed subagent command`);
+    assert.ok(lines[start + 1]!.includes(sha("SubagentStart:CANARY")), `${label}: no hashed subagent hook name`);
+    assert.ok(!/agent-/i.test(stdout + stderr), `${label}: agent file name`);
+  }
 });
 
 test("leak test: the tool's own errors under --redact", (t) => {
@@ -560,6 +572,9 @@ test("leak test: unreadable subagent under --redact", (t) => {
     assertRedacted(res, dir, args);
     assert.match(res.stderr, warning, args.join(" "));
   }
+  const shown = spawn(["show", "CANARY-A", "--redact"], { DENY_READ: "agent-CANARY.jsonl" }, [denyRead]);
+  assertRedacted(shown, dir, ["show", "CANARY-A", "--redact"]);
+  assert.match(shown.stderr, warning, "show");
 });
 
 // The control for the leak tests: the same sandbox does show the canaries without the flag.
@@ -574,6 +589,7 @@ test("canaries appear without --redact", (t) => {
   reaches(["show", "CANARY-A"], "CANARY-A:", "CANARY-COMMAND", "CANARY-NAME", "CANARY-TRIGGER");
   // Subagent records are read.
   reaches(["--json"], subCommand);
+  reaches(["show", "CANARY-A"], "CANARY-A subagent 1:", subCommand, "SubagentStart:CANARY");
   // Version text reaches the warning and the histogram.
   reaches([], "2.1.280", ...canaryVersions);
   reaches(["--json"], ...canaryVersions);
