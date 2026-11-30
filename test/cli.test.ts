@@ -152,3 +152,58 @@ test("--help lists the filters", () => {
   assert.match(res.stdout, /--since/);
   assert.match(res.stdout, /--project/);
 });
+
+// Runs the CLI with --json, expects success and returns stdout with its parsed value.
+function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
+  const res = run("--json", ...args);
+  assert.equal(res.status, 0, res.stderr);
+  return { out: res.stdout, report: JSON.parse(res.stdout) };
+}
+
+const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost"];
+
+test("--json prints schemaVersion 1 first", (t) => {
+  const { run } = sandbox(t);
+  const { out, report } = json(run);
+  assert.equal(Object.keys(report)[0], "schemaVersion");
+  assert.equal(report.schemaVersion, 1);
+  assert.deepEqual(Object.keys(report), jsonKeys);
+  // Two-space indent, one trailing newline, nothing else on stdout.
+  assert.equal(out, `${JSON.stringify(report, null, 2)}\n`);
+});
+
+test("--json carries the fixture numbers", (t) => {
+  const { run } = sandbox(t);
+  const { report } = json(run);
+  assert.equal(report.sessions, 15);
+  assert.equal(report.totals.chars, 427462);
+  assert.equal(report.refires[0].session, "session-11");
+  assert.equal(report.refires[0].runs, 30);
+  assert.equal(report.stopHooks.blocked, 0);
+  assert.equal(report.cost.sessionsWithCost, 10);
+  assert.equal(report.hooks.length, 4);
+  for (const row of report.hooks) {
+    assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions"]);
+  }
+});
+
+test("--json is stable", (t) => {
+  const { run } = sandbox(t);
+  assert.equal(json(run).out, json(run).out);
+});
+
+test("--json with filters and with nothing found", (t) => {
+  const { run } = sandbox(t);
+  assert.equal(json(run, "--project", "BETA").report.sessions, 7);
+  assert.equal(json(run, "--since", "2026-03-01").report.sessions, 7);
+
+  const { report } = json(run, "--project", "alpha", "--since", "2026-03-01");
+  assert.deepEqual(Object.keys(report), jsonKeys);
+  assert.equal(report.sessions, 0);
+  assert.equal(report.window, null);
+  assert.deepEqual(report.totals, { runs: 0, chars: 0, estTokens: 0 });
+  assert.deepEqual(report.hooks, []);
+  assert.deepEqual(report.refires, []);
+  assert.deepEqual(report.stopHooks.commands, []);
+  assert.deepEqual(report.cost.sessions, []);
+});
