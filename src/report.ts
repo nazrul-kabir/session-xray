@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import { sessionCost } from "./cost.js";
 import { aggregateHooks, compare, refires, stopHooks, type HookRow, type Refire, type StopHooks } from "./hooks.js";
 import type { ParsedFile } from "./parse/records.js";
+import { skills, type Skills } from "./skills.js";
 
 export interface Report {
   sessions: number;
@@ -16,6 +17,7 @@ export interface Report {
     sessionsWithCost: number;
     sessions: { session: string; totalCostUSD: number; modelCosts: Record<string, number> }[];
   };
+  skills: Skills;
 }
 
 export function buildReport(files: ParsedFile[]): Report {
@@ -45,31 +47,33 @@ export function buildReport(files: ParsedFile[]): Report {
     stopHooks: stopHooks(files),
     refires: refires(files),
     cost: { totalUSD: sessions.reduce((sum, s) => sum + s.totalCostUSD, 0), sessionsWithCost: sessions.length, sessions },
+    skills: skills(files),
   };
 }
 
-const int = (n: number) => n.toLocaleString("en-US");
+export const int = (n: number) => n.toLocaleString("en-US");
 const day = (timestamp: string) => new Date(timestamp).toISOString().slice(0, 10);
 
-// Commands come from transcripts: keep each on one line and free of terminal escapes.
+// For transcript-derived text: keeps it on one line and free of terminal escapes.
+export function clean(text: string): string {
+  const line = text.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+  return line.length > 60 ? `${line.slice(0, 57)}...` : line;
+}
+
 function label({ source, key }: HookRow): string {
-  const clean = key.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
-  const short = clean.length > 60 ? `${clean.slice(0, 57)}...` : clean;
+  const short = clean(key);
   return source === "additional_context" ? `(additional context) ${short}` : short;
 }
 
-function table(rows: HookRow[]): string[] {
-  const cells = [
-    ["chars", "est. tokens", "runs", "sessions", "events", "command or key"],
-    ...rows.map((row) => [int(row.chars), int(row.estTokens), int(row.runs), int(row.sessions), row.events.join(","), label(row)]),
-  ];
+// The first four columns are numbers.
+function table(cells: string[][]): string[] {
   const widths = cells[0]!.map((_, i) => Math.max(...cells.map((line) => line[i]!.length)));
-  // Numbers align right, the two text columns left.
+  // Numbers align right, text columns left.
   return cells.map((line) => line.map((cell, i) => (i < 4 ? cell.padStart(widths[i]!) : cell.padEnd(widths[i]!))).join("  ").trimEnd());
 }
 
 export function formatSummary(report: Report): string {
-  const { sessions, window, totals, hooks, stopHooks: stop, cost } = report;
+  const { sessions, window, totals, hooks, stopHooks: stop, cost, skills: { listings, invoked } } = report;
   const footer = "Note: Claude Code deletes transcripts older than cleanupPeriodDays (default 30).";
   if (sessions === 0) return `No sessions found.\n\n${footer}`;
 
@@ -89,9 +93,25 @@ export function formatSummary(report: Report): string {
     cost.sessionsWithCost > 0
       ? `Cost: $${cost.totalUSD.toFixed(2)} across ${int(cost.sessionsWithCost)} of ${int(sessions)} sessions`
       : "Cost: no cost data.",
+    listings.count > 0
+      ? `Skill listings: ${int(listings.count)} sent, ${int(listings.chars)} chars, est. ${int(listings.estTokens)} tokens (±25%), ${int(listings.resends)} re-sends (${int(listings.resendChars)} chars)`
+      : "Skill listings: none.",
     "",
     "Top hooks by chars (est. tokens ±25%):",
-    ...table(hooks.slice(0, 10)),
+    ...table([
+      ["chars", "est. tokens", "runs", "sessions", "events", "command or key"],
+      ...hooks.slice(0, 10).map((row) => [int(row.chars), int(row.estTokens), int(row.runs), int(row.sessions), row.events.join(","), label(row)]),
+    ]),
+    "",
+    ...(invoked.length > 0
+      ? [
+          "Invoked skills by chars (est. tokens ±25%):",
+          ...table([
+            ["chars", "est. tokens", "runs", "sessions", "skill"],
+            ...invoked.slice(0, 10).map((row) => [int(row.chars), int(row.estTokens), int(row.runs), int(row.sessions), clean(row.name)]),
+          ]),
+        ]
+      : ["No invoked skills."]),
     "",
     footer,
   ].join("\n");

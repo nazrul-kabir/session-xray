@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { findTranscripts } from "./discover.js";
 import { parseFile, type ParsedFile } from "./parse/records.js";
 import { buildReport, formatSummary } from "./report.js";
+import { formatTimeline, timeline } from "./show.js";
 
 const version = (() => {
   try {
@@ -31,6 +32,20 @@ const program = new Command()
     }
     const report = buildReport(parsed);
     console.log(json ? JSON.stringify({ schemaVersion: 1, ...report }, null, 2) : formatSummary(report));
+  });
+
+program
+  .command("show <session>")
+  .description("print one session's timeline (session id or unique prefix)")
+  .action(async (id: string) => {
+    const all = findTranscripts();
+    const exact = all.find((t) => t.sessionId === id);
+    const matches = exact ? [exact] : all.filter((t) => t.sessionId.startsWith(id));
+    // Neither message may carry a file path or project name.
+    if (matches.length > 1) program.error(`error: ambiguous session id ${id}: ${matches.length} sessions match`);
+    const [match] = matches;
+    if (!match) program.error(`error: no session matches ${id}`);
+    console.log(formatTimeline(match.sessionId, timeline(await parseFile(match.file))));
   });
 
 await program.parseAsync();

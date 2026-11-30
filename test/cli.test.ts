@@ -160,7 +160,7 @@ function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
   return { out: res.stdout, report: JSON.parse(res.stdout) };
 }
 
-const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost"];
+const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"];
 
 test("--json prints schemaVersion 1 first", (t) => {
   const { run } = sandbox(t);
@@ -182,6 +182,8 @@ test("--json carries the fixture numbers", (t) => {
   assert.equal(report.stopHooks.blocked, 0);
   assert.equal(report.cost.sessionsWithCost, 10);
   assert.equal(report.hooks.length, 4);
+  assert.equal(report.skills?.listings.resends, 3);
+  assert.equal(report.skills?.invoked.length, 2);
   for (const row of report.hooks) {
     assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions"]);
   }
@@ -206,4 +208,103 @@ test("--json with filters and with nothing found", (t) => {
   assert.deepEqual(report.refires, []);
   assert.deepEqual(report.stopHooks.commands, []);
   assert.deepEqual(report.cost.sessions, []);
+  assert.equal(report.skills?.listings.count, 0);
+  assert.deepEqual(report.skills?.invoked, []);
+});
+
+// Relative paths of everything in the sandbox, to check nothing was written.
+const entries = (dir: string) => (readdirSync(dir, { recursive: true }) as string[]).sort();
+
+// No file paths or project directory names in anything `show` prints.
+function assertNoPaths(text: string, dir: string) {
+  for (const secret of [dir, "proj-alpha", "proj-beta", ".jsonl"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
+}
+
+test("show prints a session timeline", (t) => {
+  const { dir, run } = sandbox(t);
+  const before = entries(dir);
+  const res = run("show", "session-08");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^session-08: 15 hook runs, 4 compactions, 6 skill listings\r?\n/);
+  assert.match(res.stdout, /391,337 -> 15,663/);
+  assertNoPaths(res.stdout, dir);
+  assert.deepEqual(entries(dir), before, "the CLI must not write files");
+});
+
+test("show accepts a unique prefix and prefers an exact id", (t) => {
+  const { dir, run } = sandbox(t);
+  const show = (id: string) => {
+    const res = run("show", id);
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+  assert.match(show("session-11"), /^session-11: 30 hook runs, 9 compactions, 10 skill listings\r?\n/);
+
+  const copy = (from: string, to: string) =>
+    copyFileSync(join(root, "test", "fixtures", "sessions", from), join(dir, "config", "projects", "proj-beta", to));
+  copy("session-08.jsonl", "fake-unique-id.jsonl");
+  copy("session-08.jsonl", "session-1.jsonl");
+  assert.match(show("fake-uni"), /^fake-unique-id: 15 hook runs,/);
+  assert.match(show("session-1"), /^session-1: 15 hook runs,/);
+});
+
+test("show rejects unknown and ambiguous ids", (t) => {
+  const { dir, run } = sandbox(t);
+  const rejected = (id: string) => {
+    const res = run("show", id);
+    assert.notEqual(res.status, 0);
+    assert.equal(res.stdout, "");
+    assertNoPaths(res.stderr, dir);
+    return res.stderr;
+  };
+  assert.match(rejected("nope"), /nope/);
+  const ambiguous = rejected("session-0");
+  assert.match(ambiguous, /ambiguous/i);
+  assert.match(ambiguous, /\b9\b/);
+});
+
+test("--help lists show", () => {
+  const res = cli("--help");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^\s+show\b.*<session>/m);
+});
+
+const readmePath = join(root, "README.md");
+function readme() {
+  assert.ok(existsSync(readmePath), "README.md must exist at the repo root");
+  return readFileSync(readmePath, "utf8").replace(/\r\n/g, "\n");
+}
+
+test("README documents usage", () => {
+  const text = readme();
+  for (const needle of ["npx session-xray", "--since", "--project", "--json", "±25%", "cleanupPeriodDays", "cost-state"]) {
+    assert.ok(text.includes(needle), `README is missing ${needle}`);
+  }
+  for (const pattern of [/\bshow\b/, /hooks/i, /skills/i, /read-only/i, /\blocal/i, /network/i, /Node(\.js)?\s*(>=\s*)?20/i, /chars\s*\/\s*4/i]) {
+    assert.match(text, pattern);
+  }
+  for (const marker of [":\\", "/Users/", "/home/", "\Users\\"]) {
+    assert.ok(!text.includes(marker), `README contains the absolute path marker ${marker}`);
+  }
+});
+
+test("README sample output comes from the fixtures", (t) => {
+  const section = readme().split(/^## Sample output$/m)[1]?.split(/^## /m)[0];
+  assert.ok(section, "README needs a ## Sample output section");
+  assert.match(section.replace(/^```text\n[\s\S]*?^```$/gm, ""), /fixtures/i);
+  const blocks = [...section.matchAll(/^```text\n([\s\S]*?)^```$/gm)].map((m) => m[1]!);
+  assert.equal(blocks.length, 2, "Sample output holds exactly two text blocks");
+
+  const { run } = sandbox(t);
+  const check = (block: string, header: RegExp, ...args: string[]) => {
+    const res = run(...args);
+    assert.equal(res.status, 0, res.stderr);
+    const real = new Set(res.stdout.split(/\r?\n/).map((line) => line.trimEnd()));
+    assert.match(block, header);
+    for (const line of block.split("\n").map((l) => l.trimEnd())) {
+      if (line) assert.ok(real.has(line), `not a line of the CLI output: ${line}`);
+    }
+  };
+  check(blocks[0]!, /^session-xray: 15 sessions,/m);
+  check(blocks[1]!, /^session-08:/m, "show", "session-08");
 });

@@ -44,7 +44,7 @@ const rawTotal = () => rawCosts().reduce((sum, c) => sum + c.totalCostUSD, 0);
 
 test("buildReport on fixtures", async () => {
   const report = buildReport(await fixtures());
-  assert.deepEqual(Object.keys(report), ["sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost"]);
+  assert.deepEqual(Object.keys(report), ["sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"]);
   assert.equal(report.sessions, 15);
   assert.deepEqual(report.window, { from: "2026-10-04T17:34:14.941Z", to: "2026-11-30T06:50:31.159Z" });
   assert.equal(report.tokenEstimate, "chars/4, ±25%");
@@ -53,6 +53,8 @@ test("buildReport on fixtures", async () => {
   assert.equal(report.stopHooks.runs, 414);
   assert.equal(report.refires[0]?.session, "session-11");
   assert.equal(report.cost.sessionsWithCost, 10);
+  assert.equal(report.skills?.listings.count, 36);
+  assert.equal(report.skills?.invoked[0]?.name, "e6f17d8bxxxxx");
   assert.ok(Math.abs(report.cost.totalUSD - rawTotal()) < 1e-9);
   const expected = rawCosts().sort((a, b) => b.totalCostUSD - a.totalCostUSD || (a.session < b.session ? -1 : 1));
   assert.deepEqual(
@@ -107,6 +109,10 @@ test("formatSummary on fixtures", async () => {
     /\b414\b/,
     /\b42\b/,
     /10 of 15/,
+    /36 sent/,
+    /1,024,463/,
+    /3 re-sends/,
+    /e6f17d8bxxxxx/,
     /cleanupPeriodDays/,
   ]) {
     assert.match(text, pattern);
@@ -114,7 +120,7 @@ test("formatSummary on fixtures", async () => {
   assert.ok(text.includes(`$${rawTotal().toFixed(2)}`));
   assert.ok(!text.includes("\x1b"));
 
-  const order = ["15 sessions", "427,462", "session-11", "414", "10 of 15", "5c32faa5", "cleanupPeriodDays"].map((s) => text.indexOf(s));
+  const order = ["15 sessions", "427,462", "session-11", "414", "10 of 15", "Skill listings:", "5c32faa5", "Invoked skills by chars", "e6f17d8bxxxxx", "1dd50dc2", "cleanupPeriodDays"].map((s) => text.indexOf(s));
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "sections out of order");
 
   const lines = text.split("\n");
@@ -122,6 +128,13 @@ test("formatSummary on fixtures", async () => {
   for (const pattern of [/220,627/, /55,157/, /\b31\b/, /\b12\b/, /SessionStart/]) assert.match(top, pattern);
   const context = lines.find((line) => line.includes("(additional context) SessionStart")) ?? "";
   assert.match(context, /1,095/);
+
+  const cost = lines.findIndex((line) => line.startsWith("Cost:"));
+  assert.equal(lines[cost + 1], "Skill listings: 36 sent, 1,024,463 chars, est. 256,116 tokens (±25%), 3 re-sends (35,206 chars)");
+  assert.ok(lines.includes("Invoked skills by chars (est. tokens ±25%):"));
+  const invoked = lines.find((line) => line.includes("e6f17d8bxxxxx")) ?? "";
+  assert.match(invoked, /6,984\D+1,746\D+\b3\b\D+\b1\b.*e6f17d8bxxxxx/);
+  assert.match(lines.at(-1) ?? "", /cleanupPeriodDays/);
 });
 
 test("formatSummary caps the table at 10 rows", () => {
@@ -165,4 +178,37 @@ test("formatSummary on an empty report", () => {
   assert.deepEqual(report.refires, []);
   assert.deepEqual(report.hooks, []);
   assert.match(formatSummary(report), /no sessions/i);
+});
+
+const invokedSkills = (...skills: [name: string, chars: number][]): Rec => ({
+  kind: "invoked_skills",
+  skills: skills.map(([name, chars]) => ({ name, path: "fake-path", content: "x".repeat(chars) })),
+});
+
+test("formatSummary without skills", () => {
+  const lines = formatSummary(buildReport([parsed([success("echo a", 1)])])).split("\n");
+  assert.ok(lines.includes("Skill listings: none."));
+  assert.ok(lines.includes("No invoked skills."));
+  assert.ok(!lines.some((line) => line.startsWith("Invoked skills by chars")));
+  assert.match(lines.at(-1) ?? "", /cleanupPeriodDays/);
+});
+
+test("formatSummary caps invoked skills at 10 rows", () => {
+  const all = Array.from({ length: 12 }, (_, i) => `fake-skill-${String(i + 1).padStart(2, "0")}`);
+  const text = formatSummary(buildReport([parsed([invokedSkills(...all.map((name, i): [string, number] => [name, (i + 1) * 10]))])]));
+  assert.deepEqual(
+    all.filter((name) => text.includes(name)),
+    all.slice(2),
+  );
+  assert.ok(text.indexOf("fake-skill-12") < text.indexOf("fake-skill-03"));
+});
+
+test("formatSummary strips control chars from skill names and truncates them", () => {
+  const long = "a".repeat(57) + "b".repeat(43);
+  const text = formatSummary(buildReport([parsed([invokedSkills(["fake\x1b[31m\r\n\x9bskill", 2], [long, 1])])]));
+  assert.ok(text.includes("fake [31m skill"));
+  assert.doesNotMatch(text, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+  assert.ok(text.includes(`${long.slice(0, 57)}...`));
+  assert.ok(!text.includes(long.slice(0, 58)));
+  assert.ok(!text.includes("fake-path"));
 });
