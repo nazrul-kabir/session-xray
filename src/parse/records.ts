@@ -33,6 +33,7 @@ export interface ParsedFile {
   records: Rec[];
   lines: number;
   bad: number;
+  duplicates: number;
   unknown: Record<string, Record<string, number>>;
 }
 
@@ -168,7 +169,9 @@ function decodeAttachment(a: Obj, base: Base): Rec | null {
 }
 
 export function dedupeAssistant(records: Rec[]): { records: Rec[]; duplicates: number } {
-  throw new Error("not implemented");
+  const seen = new Set<string>();
+  const kept = records.filter((r) => r.kind !== "assistant" || (!seen.has(r.messageId) && seen.add(r.messageId)));
+  return { records: kept, duplicates: records.length - kept.length };
 }
 
 function unknownKey(raw: Obj): string {
@@ -195,7 +198,7 @@ export async function parseFile(file: string): Promise<ParsedFile> {
   }
   return {
     file,
-    records,
+    ...dedupeAssistant(records),
     ...stats,
     unknown: Object.fromEntries([...unknown].map(([key, versions]) => [key, Object.fromEntries(versions)])),
   };
