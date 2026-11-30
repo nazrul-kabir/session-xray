@@ -1,7 +1,8 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -70,4 +71,139 @@ test("--help mentions session-xray", () => {
   const res = cli("--help");
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /session-xray/);
+});
+
+// Temp HOME and config dir, so the real ~/.claude is never read. projects: false leaves the config empty.
+function sandbox(t: TestContext, { projects = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "session-xray-cli-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, "home");
+  const config = join(dir, "config");
+  mkdirSync(home);
+  mkdirSync(config);
+  for (let n = 1; projects && n <= 15; n++) {
+    const [project, mtime] = n <= 8 ? ["proj-alpha", "2026-01-01"] : ["proj-beta", "2026-06-01"];
+    const name = `session-${String(n).padStart(2, "0")}.jsonl`;
+    const target = join(config, "projects", project, name);
+    mkdirSync(join(config, "projects", project), { recursive: true });
+    copyFileSync(join(root, "test", "fixtures", "sessions", name), target);
+    utimesSync(target, new Date(mtime), new Date(mtime));
+  }
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config };
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { cwd: root, encoding: "utf8", env });
+  return { dir, run };
+}
+
+// Runs the CLI, expects success and the given session count in the header (0 means the empty summary).
+function summary(run: ReturnType<typeof sandbox>["run"], sessions: number, ...args: string[]) {
+  const res = run(...args);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, sessions === 0 ? /No sessions found/ : new RegExp(`^session-xray: ${sessions} sessions,`, "m"));
+  return res.stdout;
+}
+
+test("default run prints the fixture summary", (t) => {
+  const { dir, run } = sandbox(t);
+  const entries = () => (readdirSync(dir, { recursive: true }) as string[]).sort();
+  const before = entries();
+  const out = summary(run, 15);
+  assert.match(out, /427,462/);
+  assert.match(out, /session-11/);
+  assert.deepEqual(entries(), before, "the CLI must not write files");
+});
+
+test("--project filters by project dir name", (t) => {
+  const { run } = sandbox(t);
+  assert.match(summary(run, 7, "--project", "BETA"), /session-11/);
+  summary(run, 8, "--project", "alpha");
+  summary(run, 0, "--project", "config"); // in every file path, in no project name
+});
+
+test("--since filters by mtime", (t) => {
+  const { run } = sandbox(t);
+  summary(run, 7, "--since", "2026-03-01");
+  summary(run, 7, "--since", "2026-06-01"); // inclusive
+  summary(run, 15, "--since", "2025-01-01");
+});
+
+test("filters combine", (t) => {
+  const { run } = sandbox(t);
+  summary(run, 0, "--project", "alpha", "--since", "2026-03-01");
+});
+
+test("--since rejects a bad date", (t) => {
+  const { run } = sandbox(t);
+  const res = run("--since", "not-a-date");
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /not-a-date|date/i);
+  assert.doesNotMatch(res.stderr, /unknown option/);
+  assert.equal(res.stdout, "");
+});
+
+test("empty config prints the empty summary", (t) => {
+  const { run } = sandbox(t, { projects: false });
+  summary(run, 0);
+});
+
+test("--help lists the filters", () => {
+  const res = cli("--help");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /--since/);
+  assert.match(res.stdout, /--project/);
+});
+
+// Runs the CLI with --json, expects success and returns stdout with its parsed value.
+function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
+  const res = run("--json", ...args);
+  assert.equal(res.status, 0, res.stderr);
+  return { out: res.stdout, report: JSON.parse(res.stdout) };
+}
+
+const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost"];
+
+test("--json prints schemaVersion 1 first", (t) => {
+  const { run } = sandbox(t);
+  const { out, report } = json(run);
+  assert.equal(Object.keys(report)[0], "schemaVersion");
+  assert.equal(report.schemaVersion, 1);
+  assert.deepEqual(Object.keys(report), jsonKeys);
+  // Two-space indent, one trailing newline, nothing else on stdout.
+  assert.equal(out, `${JSON.stringify(report, null, 2)}\n`);
+});
+
+test("--json carries the fixture numbers", (t) => {
+  const { run } = sandbox(t);
+  const { report } = json(run);
+  assert.equal(report.sessions, 15);
+  assert.equal(report.totals.chars, 427462);
+  assert.equal(report.refires[0].session, "session-11");
+  assert.equal(report.refires[0].runs, 30);
+  assert.equal(report.stopHooks.blocked, 0);
+  assert.equal(report.cost.sessionsWithCost, 10);
+  assert.equal(report.hooks.length, 4);
+  for (const row of report.hooks) {
+    assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions"]);
+  }
+});
+
+test("--json is stable", (t) => {
+  const { run } = sandbox(t);
+  assert.equal(json(run).out, json(run).out);
+});
+
+test("--json with filters and with nothing found", (t) => {
+  const { run } = sandbox(t);
+  assert.equal(json(run, "--project", "BETA").report.sessions, 7);
+  assert.equal(json(run, "--since", "2026-03-01").report.sessions, 7);
+
+  const { report } = json(run, "--project", "alpha", "--since", "2026-03-01");
+  assert.deepEqual(Object.keys(report), jsonKeys);
+  assert.equal(report.sessions, 0);
+  assert.equal(report.window, null);
+  assert.deepEqual(report.totals, { runs: 0, chars: 0, estTokens: 0 });
+  assert.deepEqual(report.hooks, []);
+  assert.deepEqual(report.refires, []);
+  assert.deepEqual(report.stopHooks.commands, []);
+  assert.deepEqual(report.cost.sessions, []);
 });
