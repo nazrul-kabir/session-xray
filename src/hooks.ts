@@ -12,7 +12,7 @@ export interface HookRow {
 }
 
 // Code-unit order, not localeCompare: output must not depend on the machine's locale.
-const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+export const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export function aggregateHooks(files: ParsedFile[]): HookRow[] {
   const rows = new Map<string, { source: HookRow["source"]; key: string; events: Set<string>; runs: number; chars: number; files: Set<string> }>();

@@ -1,4 +1,6 @@
-import type { HookRow, Refire, StopHooks } from "./hooks.js";
+import { basename } from "node:path";
+import { sessionCost } from "./cost.js";
+import { aggregateHooks, compare, refires, stopHooks, type HookRow, type Refire, type StopHooks } from "./hooks.js";
 import type { ParsedFile } from "./parse/records.js";
 
 export interface Report {
@@ -17,9 +19,80 @@ export interface Report {
 }
 
 export function buildReport(files: ParsedFile[]): Report {
-  throw new Error("not implemented");
+  let from: string | undefined;
+  let to: string | undefined;
+  for (const { records } of files) {
+    for (const { timestamp } of records) {
+      if (timestamp === undefined || Number.isNaN(Date.parse(timestamp))) continue;
+      if (from === undefined || Date.parse(timestamp) < Date.parse(from)) from = timestamp;
+      if (to === undefined || Date.parse(timestamp) > Date.parse(to)) to = timestamp;
+    }
+  }
+  const hooks = aggregateHooks(files);
+  const chars = hooks.reduce((sum, row) => sum + row.chars, 0);
+  const sessions = files
+    .flatMap((file) => {
+      const cost = sessionCost(file);
+      return cost ? [{ session: basename(file.file, ".jsonl"), ...cost }] : [];
+    })
+    .sort((a, b) => b.totalCostUSD - a.totalCostUSD || compare(a.session, b.session));
+  return {
+    sessions: files.length,
+    window: from !== undefined && to !== undefined ? { from, to } : null,
+    tokenEstimate: "chars/4, ±25%",
+    totals: { runs: hooks.reduce((sum, row) => sum + row.runs, 0), chars, estTokens: Math.round(chars / 4) },
+    hooks,
+    stopHooks: stopHooks(files),
+    refires: refires(files),
+    cost: { totalUSD: sessions.reduce((sum, s) => sum + s.totalCostUSD, 0), sessionsWithCost: sessions.length, sessions },
+  };
+}
+
+const int = (n: number) => n.toLocaleString("en-US");
+const day = (timestamp: string) => new Date(timestamp).toISOString().slice(0, 10);
+
+// Commands come from transcripts: keep each on one line and free of terminal escapes.
+function label({ source, key }: HookRow): string {
+  const clean = key.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+  const short = clean.length > 60 ? `${clean.slice(0, 57)}...` : clean;
+  return source === "additional_context" ? `(additional context) ${short}` : short;
+}
+
+function table(rows: HookRow[]): string[] {
+  const cells = [
+    ["chars", "est. tokens", "runs", "sessions", "events", "command or key"],
+    ...rows.map((row) => [int(row.chars), int(row.estTokens), int(row.runs), int(row.sessions), row.events.join(","), label(row)]),
+  ];
+  const widths = cells[0]!.map((_, i) => Math.max(...cells.map((line) => line[i]!.length)));
+  // Numbers align right, the two text columns left.
+  return cells.map((line) => line.map((cell, i) => (i < 4 ? cell.padStart(widths[i]!) : cell.padEnd(widths[i]!))).join("  ").trimEnd());
 }
 
 export function formatSummary(report: Report): string {
-  throw new Error("not implemented");
+  const { sessions, window, totals, hooks, stopHooks: stop, cost } = report;
+  const footer = "Note: Claude Code deletes transcripts older than cleanupPeriodDays (default 30).";
+  if (sessions === 0) return `No sessions found.\n\n${footer}`;
+
+  const worst = report.refires[0];
+  const causes = Object.entries(worst?.causes ?? {})
+    .filter(([, n]) => n > 0)
+    .map(([cause, n]) => `${int(n)} ${cause}`)
+    .join(", ");
+
+  return [
+    `session-xray: ${int(sessions)} sessions, ${window ? `${day(window.from)} to ${day(window.to)}` : "no timestamps"}`,
+    `Hook context: ${int(totals.chars)} chars, est. ${int(totals.estTokens)} tokens (±25%), ${int(totals.runs)} runs`,
+    worst
+      ? `Worst re-fire: ${worst.session}, ${int(worst.runs)} SessionStart runs, ${int(worst.compactions)} compactions (${causes})`
+      : "No SessionStart runs.",
+    `Stop hooks: ${int(stop.runs)} runs, ${int(stop.errors)} errors, ${int(stop.blocked)} blocked`,
+    cost.sessionsWithCost > 0
+      ? `Cost: $${cost.totalUSD.toFixed(2)} across ${int(cost.sessionsWithCost)} of ${int(sessions)} sessions`
+      : "Cost: no cost data.",
+    "",
+    "Top hooks by chars (est. tokens ±25%):",
+    ...table(hooks.slice(0, 10)),
+    "",
+    footer,
+  ].join("\n");
 }
