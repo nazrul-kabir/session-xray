@@ -19,7 +19,8 @@ const program = new Command()
   .version(version)
   .option("--since <date>", "only transcripts modified on or after this date")
   .option("--project <text>", "only projects whose directory name contains this text")
-  .action(async ({ since, project }: { since?: string; project?: string }) => {
+  .option("--json", "print the report as JSON (schemaVersion 1)")
+  .action(async ({ since, project, json }: { since?: string; project?: string; json?: boolean }) => {
     const from = since === undefined ? -Infinity : Date.parse(since);
     if (Number.isNaN(from)) program.error(`error: invalid --since date: ${since}`);
     const needle = project?.toLowerCase() ?? "";
@@ -28,7 +29,8 @@ const program = new Command()
     for (const t of findTranscripts()) {
       if (t.mtimeMs >= from && t.project.toLowerCase().includes(needle)) parsed.push(await parseFile(t.file));
     }
-    console.log(formatSummary(buildReport(parsed)));
+    const report = buildReport(parsed);
+    console.log(json ? JSON.stringify({ schemaVersion: 1, ...report }, null, 2) : formatSummary(report));
   });
 
 await program.parseAsync();
