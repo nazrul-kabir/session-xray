@@ -5,7 +5,7 @@ import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { findTranscripts, referencedSize } from "../src/discover.js";
+import { findSubagents, findTranscripts, referencedSize } from "../src/discover.js";
 
 // Never let a fallback reach a real config dir.
 delete process.env.CLAUDE_CONFIG_DIR;
@@ -226,4 +226,36 @@ test("referencedSize gives undefined for anything it cannot size", (t) => {
   }
   const missing = join(proj, "no-session");
   for (const ref of ["tool-results/out.txt", outside, ""]) assert.equal(referencedSize(missing, ref), undefined, JSON.stringify(ref));
+});
+
+test("findSubagents lists agent transcripts", (t) => {
+  const home = tempDir(t);
+  const proj = join(home, ".claude", "projects", "proj-a");
+  put(join(proj, "s1.jsonl"));
+  const subagents = join(proj, "s1", "subagents");
+  // Created out of order: code-unit order puts "B" before "a".
+  const a = put(join(subagents, "agent-a1.jsonl"));
+  const b = put(join(subagents, "agent-B2.jsonl"));
+  for (const name of [
+    "agent-a1.meta.json",
+    "agent-a1.prefix.json",
+    "agent-b2.orphaned-1.jsonl",
+    "agent-b3.jsonl.orphaned-2",
+    "agent-b4.superseded-3.jsonl",
+    "notes.txt",
+  ]) put(join(subagents, name));
+  put(join(subagents, "nested", "agent-c1.jsonl"));
+  mkdirSync(join(subagents, "folder.jsonl"));
+  const [parent, ...rest] = findTranscripts({ home, configDir: "" });
+  assert.deepEqual(rest, [], "findTranscripts must not list subagents");
+  assert.deepEqual(findSubagents(parent!), [b, a]);
+});
+
+test("findSubagents gives nothing without a subagents dir", (t) => {
+  const home = tempDir(t);
+  const proj = join(home, ".claude", "projects", "proj-a");
+  put(join(proj, "s1.jsonl"));
+  put(join(proj, "s2.jsonl"));
+  put(join(proj, "s2", "subagents")); // a file, not a directory
+  for (const transcript of findTranscripts({ home, configDir: "" })) assert.deepEqual(findSubagents(transcript), []);
 });

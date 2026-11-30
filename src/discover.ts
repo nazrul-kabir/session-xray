@@ -70,3 +70,8 @@ export function referencedSize(sessionDir: string, ref: string): number | undefi
     return undefined;
   }
 }
+
+// The subagent transcripts of one session.
+export function findSubagents(t: Transcript): string[] {
+  throw new Error("not implemented");
+}

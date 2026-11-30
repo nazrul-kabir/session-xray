@@ -45,7 +45,8 @@ const rawTotal = () => rawCosts().reduce((sum, c) => sum + c.totalCostUSD, 0);
 
 test("buildReport on fixtures", async () => {
   const report = buildReport(await fixtures());
-  assert.deepEqual(Object.keys(report), ["sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills", "versions"]);
+  assert.deepEqual(Object.keys(report), ["sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills", "versions", "subagents"]);
+  assert.equal((report as { subagents?: number }).subagents, 0);
   assert.equal(report.sessions, 15);
   assert.deepEqual(report.window, { from: "2026-10-04T17:34:14.941Z", to: "2026-11-30T06:50:31.159Z" });
   assert.equal(report.tokenEstimate, "chars/4, ±25%");
@@ -274,4 +275,54 @@ test("formatSummary prints no capped line without capped runs", async () => {
     assert.ok(!formatSummary(report).includes("Capped"));
     assert.ok(report.hooks.every((row) => row.capped === 0 && row.cappedBytes === 0));
   }
+});
+
+test("subagent files join their parent session", () => {
+  const listing: Rec = { kind: "skill_listing", content: "x".repeat(40), names: [], digests: [] };
+  const invoked: Rec = { kind: "invoked_skills", skills: [{ name: "fake-skill", path: "fake", content: "body" }] };
+  const start = (command: string) => success(command, 10, { hookEvent: "SessionStart", hookName: "SessionStart:startup" });
+  const parent: ParsedFile = parsed(
+    [{ ...start("echo parent"), version: "2.1.300", timestamp: "2026-01-02T00:00:00.000Z" }, invoked, cost(1)],
+    "s1",
+  );
+  const subagent = (name: string, records: Rec[]) => ({ ...parsed(records, name), parent: parent.file });
+  const worker = { hookEvent: "SubagentStart", hookName: "SubagentStart" };
+  const first = subagent("agent-a1", [
+    { ...success("echo sub", 100, worker), version: "2.1.280", timestamp: "2026-01-01T00:00:00.000Z" },
+    { ...start("echo parent"), version: "2.1.300", timestamp: "2026-01-03T00:00:00.000Z" },
+    { kind: "compact_boundary", trigger: "auto" },
+    listing,
+    invoked,
+    cost(5),
+  ]);
+  const second = subagent("agent-b2", [{ ...success("echo sub", 7, worker), version: "2.1.280" }]);
+  const report = buildReport([parent, first, second]);
+
+  assert.equal(report.sessions, 1);
+  assert.equal((report as { subagents?: number }).subagents, 2);
+  assert.equal(Object.keys(report).at(-1), "subagents");
+  const row = (command: string) => report.hooks.find((r) => r.key === command)!;
+  assert.deepEqual([row("echo sub").runs, row("echo sub").sessions], [2, 1]);
+  assert.deepEqual([row("echo parent").runs, row("echo parent").sessions], [2, 1]);
+  assert.equal(report.totals.chars, 127);
+  assert.deepEqual(report.window, { from: "2026-01-01T00:00:00.000Z", to: "2026-01-03T00:00:00.000Z" });
+  assert.equal(report.skills.listings.chars, 40);
+  assert.deepEqual([report.skills.invoked[0]!.runs, report.skills.invoked[0]!.sessions], [2, 1]);
+  assert.equal(report.cost.totalUSD, 1);
+  assert.equal(report.cost.sessionsWithCost, 1);
+  assert.deepEqual(report.cost.sessions.map((s) => s.session), ["s1"]);
+  assert.deepEqual(report.refires.map((r) => [r.session, r.runs, r.compactions]), [["s1", 1, 0]]);
+  assert.deepEqual(report.versions.seen, { "2.1.280": 1, "2.1.300": 1 });
+  assert.equal(report.versions.outsideSessions, 1);
+  assert.match(formatSummary(report), /^session-xray: 1 sessions \(\+2 subagent transcripts\), 2026-01-01 to 2026-01-03$/m);
+
+  // A subagent cost never stands in for a missing parent cost.
+  const noCost = buildReport([parsed([start("echo parent")], "s1"), first]);
+  assert.deepEqual(noCost.cost, { totalUSD: 0, sessionsWithCost: 0, sessions: [] });
+});
+
+test("formatSummary mentions subagents only when there are some", async () => {
+  const text = formatSummary(buildReport(await fixtures()));
+  assert.match(text, /^session-xray: 15 sessions, /);
+  assert.ok(!text.includes("subagent transcripts"));
 });

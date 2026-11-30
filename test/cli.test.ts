@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sandbox } from "./sandbox.js";
@@ -138,7 +138,7 @@ function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
   return { out: res.stdout, report: JSON.parse(res.stdout) };
 }
 
-const jsonKeys = ["schemaVersion", "redacted", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills", "versions"];
+const jsonKeys = ["schemaVersion", "redacted", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills", "versions", "subagents"];
 
 test("--json prints schemaVersion 1 first", (t) => {
   const { run } = sandbox(t);
@@ -402,4 +402,77 @@ test("a read error is reported without paths on every platform", (t) => {
   const run: Run = (...args) =>
     spawnSync(process.execPath, ["--import", "tsx", "--import", preload, "src/cli.ts", ...args], { cwd: root, encoding: "utf8", env });
   assertUnreadable(run, dir);
+});
+
+const SUB_CHARS = 1234;
+
+// A synthetic subagent of session-11 (proj-beta), shaped like a real one, with its .meta.json.
+function addSubagent(dir: string) {
+  const subagents = join(dir, "config", "projects", "proj-beta", "session-11", "subagents");
+  mkdirSync(subagents, { recursive: true });
+  const record = {
+    type: "attachment",
+    isSidechain: true,
+    agentId: "abc123",
+    sessionId: "session-11",
+    version: "2.1.317",
+    timestamp: "2026-11-01T00:00:00.000Z",
+    attachment: { type: "hook_success", command: "echo a", hookEvent: "SubagentStart", hookName: "SubagentStart", content: "x".repeat(SUB_CHARS) },
+  };
+  const file = join(subagents, "agent-abc123.jsonl");
+  writeFileSync(file, `${JSON.stringify(record)}\n`);
+  writeFileSync(join(subagents, "agent-abc123.meta.json"), JSON.stringify({ agentType: "fake-agent-type" }));
+  return file;
+}
+
+// No agent id, subagent path or .meta.json content.
+function assertNoAgent(text: string, dir: string) {
+  assertNoPaths(text, dir);
+  for (const secret of ["abc123", "subagents" + "/", "subagents" + "\\", "fake-agent-type", ".meta"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
+}
+
+test("subagents are included", (t) => {
+  const { dir, run } = sandbox(t);
+  const before = json(run).report;
+  // Older than the --since date below: the parent's mtime decides, not the subagent's.
+  utimesSync(addSubagent(dir), new Date("2020-01-01"), new Date("2020-01-01"));
+
+  const text = run();
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^session-xray: 15 sessions \(\+1 subagent transcripts\), /);
+  const { out, report } = json(run);
+  assert.equal(report.sessions, 15);
+  assert.equal(report.subagents, 1);
+  assert.equal(report.totals.chars, before.totals.chars + SUB_CHARS);
+  assert.equal(report.totals.runs, before.totals.runs + 1);
+  assert.equal(report.cost.totalUSD, before.cost.totalUSD);
+  for (const output of [text.stdout, text.stderr, out]) assertNoAgent(output, dir);
+
+  assert.equal(json(run, "--project", "beta").report.subagents, 1);
+  assert.equal(json(run, "--since", "2026-03-01").report.subagents, 1);
+  const alpha = json(run, "--project", "alpha").report;
+  assert.equal(alpha.subagents, 0);
+  assert.equal(alpha.sessions, 8);
+  assert.match(summary(run, 8, "--project", "alpha"), /^session-xray: 8 sessions, /);
+});
+
+test("an unreadable subagent is skipped and its parent kept", (t) => {
+  const { dir, spawn } = sandbox(t);
+  addSubagent(dir);
+  const run = (...args: string[]) => spawn(args, { DENY_READ: "agent-abc123.jsonl" }, [new URL("deny-read.mjs", import.meta.url).href]);
+
+  const res = run("--json");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /^warning: skipped (session )?subagent of session-11: cannot read it \(EACCES\)\r?$/m);
+  const report = JSON.parse(res.stdout);
+  assert.equal(report.sessions, 15);
+  assert.equal(report.subagents, 0);
+  assert.equal(report.totals.chars, 427462);
+  assertNoAgent(res.stderr + res.stdout, dir);
+
+  // show still prints the parent.
+  const shown = run("show", "session-11");
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.match(shown.stdout, /^session-11: 30 hook runs,/);
+  assertNoAgent(shown.stderr + shown.stdout, dir);
 });

@@ -215,7 +215,8 @@ test("redactReport rewrites exactly the transcript strings and does not change i
       seen: { "2.1.300": 2, "CANARY-V": 1, "2.1.300 CANARY": 1 },
       outsideSessions: 1,
     },
-  };
+    subagents: 2,
+  } as Report;
   const before = structuredClone(input);
   const output = redactReport(input);
   assert.deepEqual(input, before, "input was changed");
@@ -354,7 +355,26 @@ function addCappedHooks(project: string) {
   }
 }
 
-// The 15 fixtures plus CANARY-A, CANARY-B and one UUID-named canary transcript.
+const subCommand = "CANARY-SUB-COMMAND";
+
+// A subagent of CANARY-A, with a marker in its file name, its records and its .meta.json.
+function addSubagent(project: string) {
+  const subagents = join(project, "CANARY-A", "subagents");
+  mkdirSync(subagents, { recursive: true });
+  const record = {
+    type: "attachment",
+    isSidechain: true,
+    agentId: "CANARY",
+    sessionId: "CANARY-A",
+    version: "CANARY-VERSION",
+    timestamp: "CANARY-TS 2026-01-01",
+    attachment: { type: "hook_success", command: subCommand, hookEvent: "SubagentStart", hookName: "SubagentStart:CANARY", content: "CANARY-SUB-CONTENT" },
+  };
+  writeFileSync(join(subagents, "agent-CANARY.jsonl"), `${JSON.stringify(record)}\n`);
+  writeFileSync(join(subagents, "agent-CANARY.meta.json"), JSON.stringify({ agentType: "CANARY-AGENT-TYPE", description: "CANARY-DESCRIPTION" }));
+}
+
+// The 15 fixtures plus CANARY-A (with a subagent), CANARY-B and one UUID-named canary transcript.
 function canarySandbox(t: TestContext) {
   const box = sandbox(t);
   const project = join(box.dir, "config", "projects", "proj-canary");
@@ -364,6 +384,7 @@ function canarySandbox(t: TestContext) {
   add("CANARY-B", "B");
   add(canaryId, "U");
   addCappedHooks(project);
+  addSubagent(project);
   return { ...box, add };
 }
 
@@ -428,7 +449,9 @@ test("leak test: summary and --json under --redact", (t) => {
     assert.ok(res.stdout.includes(sha("CANARY-SKILL")), `${args.join(" ")}: no hashed skill name`);
     assertVersionWarning(res.stderr, args.includes("--project") ? "3 of 3" : "3 of 18", args.join(" "));
     if (!args.includes("--json")) continue;
-    const { versions } = JSON.parse(res.stdout);
+    const { versions, subagents, hooks } = JSON.parse(res.stdout);
+    assert.equal(subagents, 1, `${args.join(" ")}: subagent not counted`);
+    assert.ok(hooks.some((row: { key: string }) => row.key === sha(subCommand)), `${args.join(" ")}: no hashed subagent command`);
     for (const v of ["2.1.280", ...canaryVersions.map(sha)]) assert.equal(versions.seen[v], 3, `${args.join(" ")}: versions.seen`);
     assert.equal(versions.outsideSessions, 3);
   }
@@ -529,6 +552,16 @@ test("leak test: unreadable transcript under --redact", (t) => {
   }
 });
 
+test("leak test: unreadable subagent under --redact", (t) => {
+  const { dir, spawn } = canarySandbox(t);
+  const warning = new RegExp(`^warning: skipped (session )?subagent of ${sha("CANARY-A")}: cannot read it \\(EACCES\\)\\r?$`, "m");
+  for (const args of [["--redact"], ["--redact", "--json"]]) {
+    const res = spawn(args, { DENY_READ: "agent-CANARY.jsonl" }, [denyRead]);
+    assertRedacted(res, dir, args);
+    assert.match(res.stderr, warning, args.join(" "));
+  }
+});
+
 // The control for the leak tests: the same sandbox does show the canaries without the flag.
 test("canaries appear without --redact", (t) => {
   const { run, spawn, add } = canarySandbox(t);
@@ -539,6 +572,8 @@ test("canaries appear without --redact", (t) => {
   reaches([], "CANARY-COMMAND", "CANARY-SKILL", "CANARY-EVENT");
   reaches(["--json"], "CANARY-COMMAND", "CANARY-SKILL", "CANARY-STOP", "CANARY-MODEL", "CANARY-CONTEXT", "CANARY-TRIGGER", "CANARY-A");
   reaches(["show", "CANARY-A"], "CANARY-A:", "CANARY-COMMAND", "CANARY-NAME", "CANARY-TRIGGER");
+  // Subagent records are read.
+  reaches(["--json"], subCommand, "SubagentStart:CANARY");
   // Version text reaches the warning and the histogram.
   reaches([], "2.1.280", ...canaryVersions);
   reaches(["--json"], ...canaryVersions);

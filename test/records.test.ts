@@ -402,3 +402,36 @@ test("parseFile sizes referenced hook output", async (t) => {
   // An explicit session dir replaces the default one.
   assert.deepEqual(sizes(await parseFile(file, join(project, "other"))), paths.map(() => undefined));
 });
+
+test("parseTranscripts parses each parent and then its subagents", async () => {
+  const project = join(dir, "proj-sub");
+  const subagents = join(project, "s1", "subagents");
+  const results = join(project, "s1", "tool-results");
+  mkdirSync(subagents, { recursive: true });
+  mkdirSync(results);
+  writeFileSync(join(results, "out.txt"), "x".repeat(321));
+  const line = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify(attachment({ type: "hook_success", command: "echo a", content: "x", ...extra })) + "\n";
+  const first = join(project, "s1.jsonl");
+  const second = join(project, "s2.jsonl");
+  const a = join(subagents, "agent-a1.jsonl");
+  const b = join(subagents, "agent-b2.jsonl");
+  writeFileSync(first, line());
+  writeFileSync(second, line());
+  // A subagent's output files are in its parent's session dir.
+  writeFileSync(a, line({ persistedOutputPath: "tool-results/out.txt" }));
+  writeFileSync(b, line());
+
+  const parsed = await parseTranscripts([transcript(first, "s1"), transcript(second, "s2")], () => assert.fail("nothing to skip"));
+  assert.deepEqual(
+    parsed.map((p) => [p.file, (p as { parent?: string }).parent]),
+    [
+      [first, undefined],
+      [a, first],
+      [b, first],
+      [second, undefined],
+    ],
+  );
+  const [record] = parsed[1]!.records;
+  assert.equal(record?.kind === "hook_success" && record.outputSize, 321);
+});
