@@ -48,13 +48,17 @@ export function buildReport(files: ParsedFile[]): Report {
   };
 }
 
-const int = (n: number) => n.toLocaleString("en-US");
+export const int = (n: number) => n.toLocaleString("en-US");
 const day = (timestamp: string) => new Date(timestamp).toISOString().slice(0, 10);
 
-// Commands come from transcripts: keep each on one line and free of terminal escapes.
+// For transcript-derived text: keeps it on one line and free of terminal escapes.
+export function clean(text: string): string {
+  const line = text.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+  return line.length > 60 ? `${line.slice(0, 57)}...` : line;
+}
+
 function label({ source, key }: HookRow): string {
-  const clean = key.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
-  const short = clean.length > 60 ? `${clean.slice(0, 57)}...` : clean;
+  const short = clean(key);
   return source === "additional_context" ? `(additional context) ${short}` : short;
 }
 
