@@ -28,7 +28,7 @@ export function hookEntry(r: Extract<Rec, { kind: "hook_success" | "hook_additio
 
 export function aggregateHooks(files: ParsedFile[]): HookRow[] {
   const rows = new Map<string, { source: HookRow["source"]; key: string; events: Set<string>; runs: number; chars: number; files: Set<string>; capped: number; cappedBytes: number }>();
-  for (const { file, records } of files) {
+  for (const { file, parent, records } of files) {
     for (const r of records) {
       if (r.kind !== "hook_success" && r.kind !== "hook_additional_context") continue;
       const { source, key, chars } = hookEntry(r);
@@ -38,7 +38,7 @@ export function aggregateHooks(files: ParsedFile[]): HookRow[] {
       if (r.hookEvent !== undefined) row.events.add(r.hookEvent);
       row.runs++;
       row.chars += chars;
-      row.files.add(file);
+      row.files.add(parent ?? file);
       if (r.kind === "hook_success" && (r.content.length >= OUTPUT_CAP || r.outputPath !== undefined)) {
         row.capped++;
         row.cappedBytes += r.outputSize ?? 0;

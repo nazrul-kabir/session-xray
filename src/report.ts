@@ -20,6 +20,7 @@ export interface Report {
   };
   skills: Skills;
   versions: Versions;
+  subagents: number; // subagent transcripts, not counted in sessions
 }
 
 export function buildReport(files: ParsedFile[]): Report {
@@ -35,24 +36,27 @@ export function buildReport(files: ParsedFile[]): Report {
   }
   const hooks = aggregateHooks(files);
   const chars = hooks.reduce((sum, row) => sum + row.chars, 0);
-  const sessions = files
+  // Re-fires and cost are the parents' own: whether a parent's cost-state includes its subagents is unknown, so never add.
+  const parents = files.filter((file) => file.parent === undefined);
+  const sessions = parents
     .flatMap((file) => {
       const cost = sessionCost(file);
       return cost ? [{ session: basename(file.file, ".jsonl"), ...cost }] : [];
     })
     .sort((a, b) => b.totalCostUSD - a.totalCostUSD || compare(a.session, b.session));
   return {
-    sessions: files.length,
+    sessions: parents.length,
     // Re-printed from the parsed time: Date.parse is lenient, so the raw string can hold transcript text.
     window: from <= to ? { from: new Date(from).toISOString(), to: new Date(to).toISOString() } : null,
     tokenEstimate: "chars/4, ±25%",
     totals: { runs: hooks.reduce((sum, row) => sum + row.runs, 0), chars, estTokens: Math.round(chars / 4) },
     hooks,
     stopHooks: stopHooks(files),
-    refires: refires(files),
+    refires: refires(parents),
     cost: { totalUSD: sessions.reduce((sum, s) => sum + s.totalCostUSD, 0), sessionsWithCost: sessions.length, sessions },
     skills: skills(files),
     versions: versions(files),
+    subagents: files.length - parents.length,
   };
 }
 
@@ -91,7 +95,7 @@ export function formatSummary(report: Report): string {
     .join(", ");
 
   return [
-    `session-xray: ${int(sessions)} sessions, ${window ? `${day(window.from)} to ${day(window.to)}` : "no timestamps"}`,
+    `session-xray: ${int(sessions)} sessions${report.subagents > 0 ? ` (+${int(report.subagents)} subagent transcripts)` : ""}, ${window ? `${day(window.from)} to ${day(window.to)}` : "no timestamps"}`,
     `Hook context: ${int(totals.chars)} chars, est. ${int(totals.estTokens)} tokens (±25%), ${int(totals.runs)} runs`,
     ...(capped > 0
       ? [`Capped hook output: ${int(capped)} runs hit the ${int(OUTPUT_CAP)}-char cap; ${int(cappedBytes)} bytes in referenced files (chars count only what reached context)`]

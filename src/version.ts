@@ -29,9 +29,15 @@ export function versions(files: ParsedFile[]): Versions {
   // A Map, because the keys come from the file and could be "__proto__" or "constructor".
   const seen = new Map<string, number>();
   let outsideSessions = 0;
-  for (const { records, unknown } of files) {
-    const own = new Set(Object.values(unknown).flatMap((counts) => Object.keys(counts).filter((v) => v !== "none")));
+  // A subagent's versions count as its parent session's.
+  const sessions = new Map<string, Set<string>>();
+  for (const { file, parent, records, unknown } of files) {
+    const own = sessions.get(parent ?? file) ?? new Set<string>();
+    sessions.set(parent ?? file, own);
+    for (const counts of Object.values(unknown)) for (const v of Object.keys(counts)) if (v !== "none") own.add(v);
     for (const { version } of records) if (version !== undefined) own.add(version);
+  }
+  for (const own of sessions.values()) {
     for (const v of own) seen.set(v, (seen.get(v) ?? 0) + 1);
     if ([...own].some((v) => !inTestedRange(v))) outsideSessions++;
   }

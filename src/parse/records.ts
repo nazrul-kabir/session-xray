@@ -1,5 +1,5 @@
 import { basename, dirname, join } from "node:path";
-import { referencedSize, type Transcript } from "../discover.js";
+import { findSubagents, referencedSize, type Transcript } from "../discover.js";
 import { readJsonl } from "./jsonl.js";
 
 interface Base {
@@ -34,6 +34,8 @@ export type Rec = Base &
 
 export interface ParsedFile {
   file: string;
+  // Set on a subagent transcript: the file of the session it belongs to.
+  parent?: string;
   records: Rec[];
   lines: number;
   bad: number;
@@ -213,16 +215,29 @@ export async function parseFile(file: string, sessionDir = join(dirname(file), b
   };
 }
 
-export async function parseTranscripts(list: Transcript[], onSkip: (t: Transcript, code: string) => void): Promise<ParsedFile[]> {
+// Each parent is followed by its subagents. For an unreadable subagent, t is the parent.
+export async function parseTranscripts(list: Transcript[], onSkip: (t: Transcript, code: string, subagent: boolean) => void): Promise<ParsedFile[]> {
   const parsed: ParsedFile[] = [];
+  const skip = (t: Transcript, error: unknown, subagent: boolean) => {
+    // Only a plain code goes on: the message holds the file path.
+    const code = (error as NodeJS.ErrnoException).code;
+    onSkip(t, code !== undefined && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : "error", subagent);
+  };
   // One at a time, so a large history does not open every file at once.
   for (const t of list) {
     try {
       parsed.push(await parseFile(t.file));
     } catch (error) {
-      // Only a plain code goes on: the message holds the file path.
-      const code = (error as NodeJS.ErrnoException).code;
-      onSkip(t, code !== undefined && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : "error");
+      skip(t, error, false);
+      continue;
+    }
+    for (const file of findSubagents(t)) {
+      try {
+        // A subagent's referenced output files are in its parent's session dir.
+        parsed.push({ ...(await parseFile(file, join(dirname(t.file), t.sessionId))), parent: t.file });
+      } catch (error) {
+        skip(t, error, true);
+      }
     }
   }
   return parsed;

@@ -1,6 +1,6 @@
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface Transcript {
   file: string;
@@ -30,7 +30,7 @@ export function findTranscripts(env?: { home?: string; configDir?: string }): Tr
   for (const root of roots.values()) {
     for (const project of list(root)) {
       for (const name of list(join(root, project))) {
-        if (!name.endsWith(".jsonl") || name.includes(".orphaned-") || name.includes(".superseded-")) continue;
+        if (!isTranscript(name)) continue;
         const file = join(root, project, name);
         try {
           const stat = statSync(file);
@@ -44,6 +44,8 @@ export function findTranscripts(env?: { home?: string; configDir?: string }): Tr
   }
   return found.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
+
+const isTranscript = (name: string) => name.endsWith(".jsonl") && !name.includes(".orphaned-") && !name.includes(".superseded-");
 
 // Entry names, or none if dir is not a readable directory.
 function list(dir: string): string[] {
@@ -73,5 +75,16 @@ export function referencedSize(sessionDir: string, ref: string): number | undefi
 
 // The subagent transcripts of one session.
 export function findSubagents(t: Transcript): string[] {
-  throw new Error("not implemented");
+  const dir = join(dirname(t.file), t.sessionId, "subagents");
+  return list(dir)
+    .filter(isTranscript)
+    .map((name) => join(dir, name))
+    .filter((file) => {
+      try {
+        return statSync(file).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort();
 }
