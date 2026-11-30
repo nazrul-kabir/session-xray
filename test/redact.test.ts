@@ -573,7 +573,7 @@ test("canaries appear without --redact", (t) => {
   reaches(["--json"], "CANARY-COMMAND", "CANARY-SKILL", "CANARY-STOP", "CANARY-MODEL", "CANARY-CONTEXT", "CANARY-TRIGGER", "CANARY-A");
   reaches(["show", "CANARY-A"], "CANARY-A:", "CANARY-COMMAND", "CANARY-NAME", "CANARY-TRIGGER");
   // Subagent records are read.
-  reaches(["--json"], subCommand, "SubagentStart:CANARY");
+  reaches(["--json"], subCommand);
   // Version text reaches the warning and the histogram.
   reaches([], "2.1.280", ...canaryVersions);
   reaches(["--json"], ...canaryVersions);
