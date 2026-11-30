@@ -160,7 +160,7 @@ function json(run: ReturnType<typeof sandbox>["run"], ...args: string[]) {
   return { out: res.stdout, report: JSON.parse(res.stdout) };
 }
 
-const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost"];
+const jsonKeys = ["schemaVersion", "sessions", "window", "tokenEstimate", "totals", "hooks", "stopHooks", "refires", "cost", "skills"];
 
 test("--json prints schemaVersion 1 first", (t) => {
   const { run } = sandbox(t);
@@ -182,6 +182,8 @@ test("--json carries the fixture numbers", (t) => {
   assert.equal(report.stopHooks.blocked, 0);
   assert.equal(report.cost.sessionsWithCost, 10);
   assert.equal(report.hooks.length, 4);
+  assert.equal(report.skills?.listings.resends, 3);
+  assert.equal(report.skills?.invoked.length, 2);
   for (const row of report.hooks) {
     assert.deepEqual(Object.keys(row), ["source", "key", "events", "runs", "chars", "estTokens", "sessions"]);
   }
@@ -206,6 +208,8 @@ test("--json with filters and with nothing found", (t) => {
   assert.deepEqual(report.refires, []);
   assert.deepEqual(report.stopHooks.commands, []);
   assert.deepEqual(report.cost.sessions, []);
+  assert.equal(report.skills?.listings.count, 0);
+  assert.deepEqual(report.skills?.invoked, []);
 });
 
 // Relative paths of everything in the sandbox, to check nothing was written.
