@@ -78,3 +78,17 @@ export function stopHooks(files: ParsedFile[]): StopHooks {
       .sort((a, b) => b.runs - a.runs || compare(a.command, b.command)),
   };
 }
+
+export type RefireCause = "startup" | "resume" | "compact" | "clear" | "unknown";
+
+export interface Refire {
+  session: string;
+  runs: number;
+  compactions: number;
+  causes: Record<RefireCause, number>;
+  events: { cause: RefireCause; boundary: { index: number; trigger?: string } | null }[];
+}
+
+export function refires(files: ParsedFile[]): Refire[] {
+  throw new Error("not implemented");
+}

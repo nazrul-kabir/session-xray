@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { aggregateHooks, stopHooks } from "../src/hooks.js";
+import { aggregateHooks, refires, stopHooks } from "../src/hooks.js";
 import { parseFile, type ParsedFile, type Rec } from "../src/parse/records.js";
 
 const parsed = (records: Rec[], name = "s1"): ParsedFile => ({
@@ -181,4 +181,104 @@ test("stopHooks on fixtures", async () => {
       ],
     },
   );
+});
+
+const start = (hookName?: string): Rec => success("echo a", "x", { hookEvent: "SessionStart", hookName });
+
+const boundary = (trigger?: string): Rec => ({ kind: "compact_boundary", trigger });
+
+const causes = (counts: Partial<Record<string, number>> = {}) => ({ startup: 0, resume: 0, compact: 0, clear: 0, unknown: 0, ...counts });
+
+test("refires reads cause from hookName", () => {
+  const result = refires([
+    parsed([
+      start("SessionStart:startup"),
+      boundary("auto"),
+      start("SessionStart:compact"),
+      boundary("manual"),
+      start("SessionStart:resume"),
+      start("SessionStart:clear"),
+    ]),
+  ]);
+  assert.deepEqual(result, [
+    {
+      session: "s1",
+      runs: 4,
+      compactions: 2,
+      causes: causes({ startup: 1, compact: 1, resume: 1, clear: 1 }),
+      events: [
+        { cause: "startup", boundary: null },
+        { cause: "compact", boundary: { index: 1, trigger: "auto" } },
+        { cause: "resume", boundary: { index: 2, trigger: "manual" } },
+        { cause: "clear", boundary: { index: 2, trigger: "manual" } },
+      ],
+    },
+  ]);
+});
+
+test("refires prints unknown rather than guessing", () => {
+  const result = refires([
+    parsed([start(), start("SessionStart"), boundary(), start("SessionStart:weird")]),
+  ]);
+  assert.deepEqual(result, [
+    {
+      session: "s1",
+      runs: 3,
+      compactions: 1,
+      causes: causes({ unknown: 3 }),
+      events: [
+        { cause: "unknown", boundary: null },
+        { cause: "unknown", boundary: null },
+        { cause: "unknown", boundary: { index: 1, trigger: undefined } },
+      ],
+    },
+  ]);
+});
+
+test("refires ignores other events and additional context", () => {
+  assert.deepEqual(refires([]), []);
+  const other = [
+    success("echo a", "x", { hookEvent: "Stop", hookName: "SessionStart:startup" }),
+    success("echo a", "x", { hookName: "SessionStart:startup" }),
+    context(["x"], { hookEvent: "SessionStart", hookName: "SessionStart:startup" }),
+    boundary("auto"),
+  ];
+  assert.deepEqual(refires([parsed(other)]), []);
+  const [entry] = refires([parsed([...other, start("SessionStart:compact")])]);
+  assert.equal(entry?.runs, 1);
+});
+
+test("refires restarts boundaries per file and sorts by runs then session", () => {
+  const result = refires([
+    parsed([boundary("auto"), start()], "s3"),
+    parsed([start()], "s2"),
+    parsed([start(), start()], "s4"),
+  ]);
+  assert.deepEqual(
+    result.map((r) => [r.session, r.runs, r.compactions]),
+    [
+      ["s4", 2, 0],
+      ["s2", 1, 0],
+      ["s3", 1, 1],
+    ],
+  );
+  assert.deepEqual(result[1]?.events, [{ cause: "unknown", boundary: null }]);
+});
+
+test("refires on fixtures", async () => {
+  const result = refires(await fixtures());
+  const [first] = result;
+  assert.equal(first?.session, "session-11");
+  assert.equal(first.runs, 30);
+  assert.equal(first.compactions, 9);
+  assert.deepEqual(first.causes, causes({ startup: 3, compact: 27 }));
+  const tied = first.events.filter((e) => e.cause === "compact").map((e) => e.boundary?.index);
+  assert.deepEqual(tied, [1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((i) => [i, i, i]));
+  assert.equal(
+    result.reduce((sum, r) => sum + r.runs, 0),
+    89,
+  );
+  const eighth = result.find((r) => r.session === "session-08");
+  assert.equal(eighth?.runs, 15);
+  assert.equal(eighth?.compactions, 4);
 });
